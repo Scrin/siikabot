@@ -11,10 +11,8 @@ import (
 	authcmd "github.com/Scrin/siikabot/commands/auth"
 	"github.com/Scrin/siikabot/commands/chat"
 	"github.com/Scrin/siikabot/commands/federation"
-	"github.com/Scrin/siikabot/commands/ping"
 	"github.com/Scrin/siikabot/commands/remind"
 	"github.com/Scrin/siikabot/commands/stats"
-	"github.com/Scrin/siikabot/commands/traceroute"
 	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/constants"
 	"github.com/Scrin/siikabot/db"
@@ -95,14 +93,6 @@ func handleTextEvent(ctx context.Context, evt *event.Event) {
 		handled = cmd
 
 		switch cmd {
-		case constants.CommandPing:
-			traced(ctx, "command.ping", attrs, func(ctx context.Context) {
-				ping.Handle(ctx, evt.RoomID.String(), msg)
-			})
-		case constants.CommandTraceroute:
-			traced(ctx, "command.traceroute", attrs, func(ctx context.Context) {
-				traceroute.Handle(ctx, evt.RoomID.String(), msg)
-			})
 		case constants.CommandRemind:
 			traced(ctx, "command.remind", attrs, func(ctx context.Context) {
 				remind.Handle(ctx, evt.RoomID.String(), evt.Sender.String(), msg, format, formattedBody)

@@ -56,9 +56,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      # traceroute and ping for !traceroute and !ping, as the bot's image has them
-      - name: Install libolm-dev, traceroute and ping
-        run: sudo apt-get update && sudo apt-get install -y libolm-dev traceroute iputils-ping
+      - name: Install libolm-dev
+        run: sudo apt-get update && sudo apt-get install -y libolm-dev
       # The venv scripts/install-synapse.sh makes, kept until the script's Synapse version changes
       - uses: actions/cache@v6
         with:

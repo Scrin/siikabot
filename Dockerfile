@@ -32,7 +32,7 @@ RUN CGO_ENABLED=1 go build -tags embed -o /go/bin/siikabot
 FROM debian:trixie-slim
 
 RUN apt-get update && \
-  apt-get install -y --no-install-recommends libolm3 ca-certificates inetutils-ping traceroute && \
+  apt-get install -y --no-install-recommends libolm3 ca-certificates && \
   apt-get clean && \
   rm -rf /var/lib/apt/lists/*
 

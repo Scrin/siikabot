@@ -16,34 +16,6 @@ import (
 
 // The commands and tools not covered elsewhere, and every endpoint of the dashboard's API against real data
 
-func TestPing(t *testing.T) {
-	e := setUp(t)
-	t.Parallel()
-	alice := e.User(t, "alice")
-	room := e.Room(t, alice, nil)
-
-	answer := room.WaitForBot(t, alice.Say(t, room, "!ping 127.0.0.1"))
-	if !strings.Contains(answer.Body, "127.0.0.1") || !strings.Contains(answer.Body, "packet") {
-		t.Errorf("!ping answered %q", answer.Body)
-	}
-	// A missing target is a usage error, not a crash (B22)
-	t.Run("ipv6_without_a_target", func(t *testing.T) {
-		knownBug(t, "B22", "!ping -6 without a target panics, and the room gets no answer")
-		room.WaitForBot(t, alice.Say(t, room, "!ping -6"))
-	})
-}
-
-func TestTraceroute(t *testing.T) {
-	e := setUp(t)
-	t.Parallel()
-	alice := e.User(t, "alice")
-	room := e.Room(t, alice, nil)
-
-	if answer := room.WaitForBot(t, alice.Say(t, room, "!traceroute 127.0.0.1")); !strings.Contains(answer.Body, "127.0.0.1") {
-		t.Errorf("!traceroute answered %q", answer.Body)
-	}
-}
-
 func TestStats(t *testing.T) {
 	e := setUp(t)
 	t.Parallel()
