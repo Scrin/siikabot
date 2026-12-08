@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/fmi"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/metrics"
 	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/otel/attribute"
@@ -37,9 +37,9 @@ var fmiKinds = []string{
 }
 
 // FMIToolDefinition is the tool for the Finnish Meteorological Institute's open data
-var FMIToolDefinition = aigateway.ToolDefinition{
+var FMIToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name: "get_fmi_data",
 		Description: "Weather and environment data for Finland from the Finnish Meteorological Institute (FMI). " +
 			"Use it instead of fetching weather, warning, air quality or sea web pages. Kinds: " +

@@ -5,10 +5,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/metrics"
 	"github.com/Scrin/siikabot/tracing"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -56,14 +57,19 @@ type turnStats struct {
 	promptTokens     int
 	completionTokens int
 	cachedTokens     int
+	cost             costTotal
 	toolsCalled      []string
 	outcome          string
 }
 
 // recordModelCall adds the cost and duration of one API call to the turn
-func (s *turnStats) recordModelCall(resp *aigateway.ChatResponse, elapsed time.Duration) {
+func (s *turnStats) recordModelCall(resp *llm.ChatResponse, elapsed time.Duration) {
 	s.modelDuration += elapsed
-	if resp == nil || resp.Usage == nil {
+	if resp == nil {
+		return
+	}
+	s.cost.add(resp.Usage)
+	if resp.Usage == nil {
 		return
 	}
 	s.promptTokens += resp.Usage.PromptTokens
@@ -71,8 +77,66 @@ func (s *turnStats) recordModelCall(resp *aigateway.ChatResponse, elapsed time.D
 	s.cachedTokens += resp.Usage.CachedPromptTokens()
 }
 
+// costTotal adds up what the model calls of a turn or a pass cost, as the API reported it in each
+// response. The total is known only when every call that answered reported its cost, all in one
+// currency: a call without one has an unknown cost, never a cost of 0.
+type costTotal struct {
+	amount   float64
+	currency string
+	// priced is how many calls reported their cost, and unpriced how many answered without one
+	priced   int
+	unpriced int
+	// mixed is whether the calls reported their costs in more than one currency, which don't add up
+	mixed bool
+}
+
+// add adds a call's cost, from the usage of its response
+func (c *costTotal) add(usage *llm.Usage) {
+	amount, currency, ok := usage.CallCost()
+	if !ok {
+		c.unpriced++
+		return
+	}
+	if c.priced > 0 && currency != c.currency {
+		c.mixed = true
+	}
+	c.amount += amount
+	c.currency = currency
+	c.priced++
+}
+
+// known reports whether the total is what the calls cost
+func (c costTotal) known() bool {
+	return c.priced > 0 && c.unpriced == 0 && !c.mixed
+}
+
+// logTo adds the total to a log entry when it's known. When some calls reported a cost but the total
+// still isn't known, it says why. An API that reports no costs at all adds nothing.
+func (c costTotal) logTo(event *zerolog.Event) *zerolog.Event {
+	switch {
+	case c.known():
+		return event.Float64("cost", c.amount).Str("cost_currency", c.currency)
+	case c.mixed:
+		return event.Str("cost_unknown", "mixed_currencies")
+	case c.priced > 0:
+		return event.Str("cost_unknown", "partly_reported")
+	}
+	return event
+}
+
+// spanAttributes are the total as attributes under the prefix, none when it isn't known
+func (c costTotal) spanAttributes(prefix string) []attribute.KeyValue {
+	if !c.known() {
+		return nil
+	}
+	return []attribute.KeyValue{
+		attribute.Float64(prefix+".cost", c.amount),
+		attribute.String(prefix+".cost_currency", c.currency),
+	}
+}
+
 // recordToolExecution adds a round of tool execution to the turn
-func (s *turnStats) recordToolExecution(toolCalls []aigateway.ToolCall, elapsed time.Duration) {
+func (s *turnStats) recordToolExecution(toolCalls []llm.ToolCall, elapsed time.Duration) {
 	s.toolDuration += elapsed
 	for _, call := range toolCalls {
 		s.toolsCalled = append(s.toolsCalled, call.Function.Name)
@@ -118,7 +182,7 @@ func (s *turnStats) finish(ctx context.Context, roomID, sender, model string, to
 		_ = err
 	}
 
-	log.Info().Ctx(ctx).
+	s.cost.logTo(log.Info().Ctx(ctx)).
 		Str("room_id", roomID).
 		Str("sender", sender).
 		Str("model", model).
@@ -179,7 +243,7 @@ func (c promptComposition) record(ctx context.Context) {
 
 // estimateToolDefinitionTokens approximates the cost of the tool definitions sent with a request.
 // They are re-sent on every call of every turn, so they are worth measuring separately.
-func estimateToolDefinitionTokens(tools []aigateway.ToolDefinition) int {
+func estimateToolDefinitionTokens(tools []llm.ToolDefinition) int {
 	total := 0
 	for _, tool := range tools {
 		total += estimateTokens(tool.Function.Name)
@@ -202,17 +266,16 @@ func (s *turnStats) recordOnSpan(span trace.Span) {
 		attribute.Int("siikabot.chat.room_memory_count", s.roomMemories),
 		attribute.Float64("siikabot.chat.cache_hit_rate", s.cacheHitRate()),
 	)
+	span.SetAttributes(s.cost.spanAttributes("siikabot.chat")...)
 	if s.outcome != "ok" && s.outcome != outcomeSilent {
 		span.SetStatus(codes.Error, s.outcome)
 	}
 }
 
-// gatewayMetadata is the context Cloudflare records against its own span and logs.
-//
-// Room and user make Cloudflare's cost view answerable by room, which the local usage table cannot
-// do; the iteration number distinguishes a turn's first call from its tool follow-ups, which is
-// otherwise invisible on their side.
-func gatewayMetadata(roomID, sender string, iteration int) map[string]string {
+// requestLabels say what a turn's model request is for: its room, its sender, and which of the turn's
+// calls it is. They're never sent, only handed to the end-to-end tests' stand-in for the model, which
+// scripts the model per room (llm.ChatRequest.Labels).
+func requestLabels(roomID, sender string, iteration int) map[string]string {
 	return map[string]string{
 		"room_id":   roomID,
 		"user_id":   sender,

@@ -1,8 +1,7 @@
-package aigateway
+package llm
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -11,6 +10,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/Scrin/siikabot/config"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 // roundTripFunc stands in for the network, so a request can be inspected as it was actually built
@@ -22,17 +24,28 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // testAttemptTimeout is how long an attempt in these tests may take
 const testAttemptTimeout = 37 * time.Second
 
-// captureRequest runs sendOnce against a canned response and returns the request it produced
+// useTestAPI points the client at a test API with a test key
+func useTestAPI() {
+	config.LLMBaseURL = "https://llm.example.org/v1"
+	config.LLMAPIKey = "llm-key"
+}
+
+// captureRequest runs sendOnce against a canned response and returns the request it produced.
+//
+// The stand-in sits under the instrumented transport the client really uses, with W3C trace context
+// propagation as the bot sets it up, so the request is captured with every header it goes out with.
 func captureRequest(t *testing.T, ctx context.Context, body string, status int) (*http.Request, *ChatResponse, error) {
 	t.Helper()
 
-	config.CloudflareAccountID = "acct123"
-	config.CloudflareAIGatewayID = "siikabot"
-	config.CloudflareAPIToken = "cf-token"
+	useTestAPI()
+
+	originalPropagator := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() { otel.SetTextMapPropagator(originalPropagator) })
 
 	var captured *http.Request
 	original := httpClient
-	httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	httpClient = &http.Client{Transport: otelhttp.NewTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		captured = r.Clone(r.Context())
 		if r.Body != nil {
 			raw, _ := io.ReadAll(r.Body)
@@ -43,11 +56,11 @@ func captureRequest(t *testing.T, ctx context.Context, body string, status int) 
 			Body:       io.NopCloser(strings.NewReader(body)),
 			Header:     make(http.Header),
 		}, nil
-	})}
+	}))}
 	t.Cleanup(func() { httpClient = original })
 
 	resp, _, err := sendOnce(ctx, "openai/gpt-4o-mini",
-		map[string]string{"room_id": "!room:example.org"},
+		map[string]string{"room_id": "!room:example.org", "user_id": "@someone:example.org"},
 		[]byte(`{"model":"openai/gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}`), 1, testAttemptTimeout)
 	return captured, resp, err
 }
@@ -55,14 +68,11 @@ func captureRequest(t *testing.T, ctx context.Context, body string, status int) 
 const okResponse = `{"id":"chatcmpl-1","model":"gpt-4o-mini-2024-07-18",
 	"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],
 	"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12,
-	         "prompt_tokens_details":{"cached_tokens":8}}}`
+	         "prompt_tokens_details":{"cached_tokens":8},"cost":0.000012,"cost_currency":"USD"}}`
 
-// TestSendOnceBuildsTheRequest is the test that matters for the endpoint move.
-//
-// The individual helpers are covered separately, but a helper that is never called passes those
-// tests and still breaks everything: dropping setTraceHeaders from sendOnce would leave Cloudflare
-// generating its own trace ids again, with no error anywhere to show for it. This asserts on the
-// request as it actually goes out.
+// TestSendOnceBuildsTheRequest asserts on the request as it actually goes out. A helper that is
+// never called would pass a test of its own and still break everything: without traceparent, for
+// one, nothing fails, and the gateway's spans just quietly leave the turn's trace.
 func TestSendOnceBuildsTheRequest(t *testing.T) {
 	const traceHex = "bad5326e2fca4bafbead818b13dc7111"
 
@@ -74,53 +84,46 @@ func TestSendOnceBuildsTheRequest(t *testing.T) {
 		t.Fatal("no request was captured")
 	}
 
-	t.Run("targets the Unified API", func(t *testing.T) {
-		want := "https://gateway.ai.cloudflare.com/v1/acct123/siikabot/compat/chat/completions"
+	t.Run("targets the configured API", func(t *testing.T) {
+		want := "https://llm.example.org/v1/chat/completions"
 		if got := req.URL.String(); got != want {
 			t.Errorf("URL = %q, want %q", got, want)
 		}
-	})
-
-	t.Run("sends the trace context", func(t *testing.T) {
-		if got := req.Header.Get("cf-aig-otel-trace-id"); got != traceHex {
-			t.Errorf("cf-aig-otel-trace-id = %q, want %q", got, traceHex)
-		}
-		// The parent is whichever span is current inside sendOnce, so its id is not asserted
-		// exactly — only that a well-formed one was sent
-		if got := req.Header.Get("cf-aig-otel-parent-span-id"); len(got) != 16 {
-			t.Errorf("cf-aig-otel-parent-span-id = %q, want 16 hex characters", got)
+		if req.Method != http.MethodPost {
+			t.Errorf("method = %s, want POST", req.Method)
 		}
 	})
 
-	t.Run("authenticates as the gateway expects", func(t *testing.T) {
-		if got := req.Header.Get("cf-aig-authorization"); got != "Bearer cf-token" {
-			t.Errorf("cf-aig-authorization = %q", got)
-		}
-		if got := req.Header.Get("Authorization"); got != "" {
-			t.Errorf("Authorization should be left for a provider key, got %q", got)
-		}
-	})
-
-	t.Run("asks the gateway to give up when the attempt does", func(t *testing.T) {
-		if got := req.Header.Get("cf-aig-request-timeout"); got != "37000" {
-			t.Errorf("cf-aig-request-timeout = %q, want the attempt's 37000 ms", got)
+	t.Run("sends the trace context for the gateway to continue", func(t *testing.T) {
+		// The parent is whichever span is current inside sendOnce, so only the trace is asserted
+		got := req.Header.Get("traceparent")
+		if !strings.HasPrefix(got, "00-"+traceHex+"-") {
+			t.Errorf("traceparent = %q, want one in trace %s", got, traceHex)
 		}
 	})
 
-	t.Run("still sends the metadata", func(t *testing.T) {
-		var metadata map[string]string
-		if err := json.Unmarshal([]byte(req.Header.Get("cf-aig-metadata")), &metadata); err != nil {
-			t.Fatalf("metadata header is not valid JSON: %v", err)
-		}
-		if metadata["room_id"] != "!room:example.org" {
-			t.Errorf("room_id = %q", metadata["room_id"])
-		}
-		if metadata["siikabot_trace_id"] != traceHex {
-			t.Errorf("siikabot_trace_id = %q, want %q", metadata["siikabot_trace_id"], traceHex)
+	t.Run("authenticates with the key", func(t *testing.T) {
+		if got := req.Header.Get("Authorization"); got != "Bearer llm-key" {
+			t.Errorf("Authorization = %q", got)
 		}
 	})
 
-	t.Run("reads the flat response", func(t *testing.T) {
+	// What a request is for, such as its room, never leaves the bot outside the end-to-end tests
+	t.Run("sends none of the labels", func(t *testing.T) {
+		body, _ := io.ReadAll(req.Body)
+		for name, values := range req.Header {
+			for _, value := range values {
+				if strings.Contains(value, "example.org") {
+					t.Errorf("header %s carries a room or a user: %q", name, value)
+				}
+			}
+		}
+		if strings.Contains(string(body), "!room:example.org") || strings.Contains(string(body), "@someone") {
+			t.Errorf("the body carries the labels: %s", body)
+		}
+	})
+
+	t.Run("reads the response", func(t *testing.T) {
 		if resp == nil {
 			t.Fatal("expected a response")
 		}
@@ -133,12 +136,15 @@ func TestSendOnceBuildsTheRequest(t *testing.T) {
 		if got := resp.Usage.CachedPromptTokens(); got != 8 {
 			t.Errorf("expected 8 cached tokens, got %d", got)
 		}
+		if amount, currency, ok := resp.Usage.CallCost(); !ok || amount != 0.000012 || currency != "USD" {
+			t.Errorf("cost = %v %q %v, want 0.000012 USD", amount, currency, ok)
+		}
 	})
 }
 
-// TestSendOnceTreatsAProviderErrorAsAFailure covers the case the removed envelope used to make
-// obvious: the gateway returns 200 because it did its job, and the failure is only in the body.
-// Read as a success, this would surface to the user as an empty reply.
+// TestSendOnceTreatsAProviderErrorAsAFailure covers a gateway answering 200 because it did its job,
+// with the failure only in the body. Read as a success, this would surface to the user as an empty
+// reply.
 func TestSendOnceTreatsAProviderErrorAsAFailure(t *testing.T) {
 	body := `{"error":{"message":"The model does not exist","type":"invalid_request_error","code":"model_not_found"}}`
 
@@ -156,12 +162,10 @@ func TestSendOnceTreatsAProviderErrorAsAFailure(t *testing.T) {
 
 // TestSendOnceClassifiesNonJSONErrorBodies is the regression test for the DeepSeek failure.
 //
-// The compat endpoint forwards some provider errors through verbatim, and not every provider answers
-// in JSON. DeepSeek rejects a bad credential with the bare string "Authentication Fails (governor)"
-// and an HTTP 401. Parsing the body before checking the status turned that into a parse_error, which
-// reported the wrong metric label and hid the real cause behind a misleading message. The /ai/run
-// endpoint always wrapped errors in Cloudflare's envelope, so this only became reachable after the
-// move to the Unified API.
+// Gateways pass some provider errors through verbatim, and not every provider answers in JSON.
+// DeepSeek rejects a bad credential with the bare string "Authentication Fails (governor)" and an
+// HTTP 401. Parsing the body before checking the status turned that into a parse_error, which
+// reported the wrong metric label and hid the real cause behind a misleading message.
 func TestSendOnceClassifiesNonJSONErrorBodies(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -201,9 +205,7 @@ func TestSendOnceClassifiesNonJSONErrorBodies(t *testing.T) {
 func kindOf(t *testing.T, ctx context.Context, body string, status int) ErrorKind {
 	t.Helper()
 
-	config.CloudflareAccountID = "acct123"
-	config.CloudflareAIGatewayID = "siikabot"
-	config.CloudflareAPIToken = "cf-token"
+	useTestAPI()
 
 	original := httpClient
 	httpClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -262,14 +264,12 @@ func TestSuccessfulStatusWithBadBodyIsStillAParseError(t *testing.T) {
 	}
 }
 
-// countRequests stands a fake gateway answering with the status in for the network, with no wait
+// countRequests stands a fake API answering with the status in for the network, with no wait
 // between attempts, and returns how many requests reach it
 func countRequests(t *testing.T, status int) *int {
 	t.Helper()
 
-	config.CloudflareAccountID = "acct123"
-	config.CloudflareAIGatewayID = "siikabot"
-	config.CloudflareAPIToken = "cf-token"
+	useTestAPI()
 
 	requests := 0
 	original := httpClient

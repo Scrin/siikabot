@@ -92,17 +92,18 @@ func TestDebugDataWithoutASpan(t *testing.T) {
 	}
 }
 
-// TestGatewayMetadataContents verifies what Cloudflare is asked to record against its own spans
-func TestGatewayMetadataContents(t *testing.T) {
-	metadata := gatewayMetadata("!room:example.org", "@user:example.org", 3)
+// TestRequestLabelsContents verifies what the end-to-end tests' stand-in for the model is told a
+// turn's request is for, which it scripts the model by
+func TestRequestLabelsContents(t *testing.T) {
+	labels := requestLabels("!room:example.org", "@user:example.org", 3)
 
 	for key, want := range map[string]string{
 		"room_id":   "!room:example.org",
 		"user_id":   "@user:example.org",
 		"iteration": "3",
 	} {
-		if metadata[key] != want {
-			t.Errorf("%s = %q, want %q", key, metadata[key], want)
+		if labels[key] != want {
+			t.Errorf("%s = %q, want %q", key, labels[key], want)
 		}
 	}
 }

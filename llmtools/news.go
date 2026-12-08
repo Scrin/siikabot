@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/rs/zerolog/log"
 )
 
 // NewsToolDefinition returns the tool definition for the news headlines tool
-var NewsToolDefinition = aigateway.ToolDefinition{
+var NewsToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name:        "get_news_headlines",
 		Description: "Get the latest news headlines from Yle (Finnish Broadcasting Company)",
 		Parameters: json.RawMessage(`{

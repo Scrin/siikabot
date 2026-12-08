@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 )
 
 func ptr(s string) *string { return &s }
@@ -49,7 +49,7 @@ func responseMsg(id, name, response string, at time.Time) db.ChatMessage {
 }
 
 // summarise renders the rebuilt messages compactly so ordering assertions stay readable
-func summarise(messages []aigateway.Message) []string {
+func summarise(messages []llm.Message) []string {
 	out := make([]string, 0, len(messages))
 	for _, msg := range messages {
 		switch {
@@ -106,7 +106,7 @@ func TestHistoryPreservesChronologicalOrder(t *testing.T) {
 		textMsg("assistant", "here are the headlines", at(7)),
 	}
 
-	var messages []aigateway.Message
+	var messages []llm.Message
 	processHistoryMessages(context.Background(), history, "low", testNow, &messages)
 
 	want := []string{
@@ -140,7 +140,7 @@ func TestHistoryGroupsParallelToolCalls(t *testing.T) {
 		textMsg("assistant", "-7 C at 14:05", at(3)),
 	}
 
-	var messages []aigateway.Message
+	var messages []llm.Message
 	processHistoryMessages(context.Background(), history, "low", testNow, &messages)
 
 	want := []string{
@@ -171,7 +171,7 @@ func TestHistoryHandlesMultipleIterations(t *testing.T) {
 		textMsg("assistant", "here is what I found", at(5)),
 	}
 
-	var messages []aigateway.Message
+	var messages []llm.Message
 	processHistoryMessages(context.Background(), history, "low", testNow, &messages)
 
 	want := []string{
@@ -200,7 +200,7 @@ func TestHistoryDropsOrphanedToolResponse(t *testing.T) {
 		textMsg("user", "thanks", at(2)),
 	}
 
-	var messages []aigateway.Message
+	var messages []llm.Message
 	processHistoryMessages(context.Background(), history, "low", testNow, &messages)
 
 	want := []string{"assistant[it is -7 C]", "user[thanks]"}
@@ -225,7 +225,7 @@ func TestHistoryReplaysStoredBatchesAsOneStep(t *testing.T) {
 	})...)
 	history = append(history, textMsg("assistant", "-7 C at 14:05", base))
 
-	var messages []aigateway.Message
+	var messages []llm.Message
 	processHistoryMessages(context.Background(), history, "low", testNow, &messages)
 
 	want := []string{
@@ -247,7 +247,7 @@ func TestHistoryReplaysUserTurnsWithTheirHeader(t *testing.T) {
 	at := time.Date(2026, 9, 25, 14, 2, 0, 0, time.UTC)
 	row := textMsg("user", "what's the weather?", at)
 
-	var messages []aigateway.Message
+	var messages []llm.Message
 	processHistoryMessages(context.Background(), []db.ChatMessage{row}, "low", testNow, &messages)
 
 	want := renderUserTurn(row.UserTurn())
@@ -260,7 +260,7 @@ func TestHistoryReplaysUserTurnsWithTheirHeader(t *testing.T) {
 }
 
 func TestHistoryEmpty(t *testing.T) {
-	var messages []aigateway.Message
+	var messages []llm.Message
 	processHistoryMessages(context.Background(), nil, "low", testNow, &messages)
 
 	if len(messages) != 0 {
@@ -272,7 +272,7 @@ func TestHistoryEmpty(t *testing.T) {
 func TestHistoryAppendsToExistingMessages(t *testing.T) {
 	base := time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC)
 
-	messages := []aigateway.Message{{Role: "system", Content: "you are a bot"}}
+	messages := []llm.Message{{Role: "system", Content: "you are a bot"}}
 	processHistoryMessages(context.Background(), []db.ChatMessage{textMsg("user", "hello", base)}, "low", testNow, &messages)
 
 	want := []string{"system[you are a bot]", "user[hello]"}
@@ -309,13 +309,13 @@ func TestHistoryReplaysATurnWithItsImages(t *testing.T) {
 	turn.Images = []db.ChatImage{testImage("$cat"), testImage("$alice")}
 	sent := userContent(turn, "low")
 
-	var messages []aigateway.Message
+	var messages []llm.Message
 	processHistoryMessages(context.Background(), []db.ChatMessage{storedRow(turn)}, "low", testNow, &messages)
 
 	if len(messages) != 1 || messages[0].Role != "user" || !reflect.DeepEqual(messages[0].Content, sent) {
 		t.Errorf("replayed turn = %#v\nwant it as it was sent: %#v", messages, sent)
 	}
-	if parts, ok := sent.([]aigateway.ContentPart); !ok || len(parts) != 3 {
+	if parts, ok := sent.([]llm.ContentPart); !ok || len(parts) != 3 {
 		t.Errorf("the turn was sent as %#v, want its text and both images", sent)
 	}
 }
@@ -326,7 +326,7 @@ func TestHistoryReplaysAMissingImageAsNotAttached(t *testing.T) {
 	turn := aliceTurn("what is this?")
 	turn.HasImage = true
 
-	var messages []aigateway.Message
+	var messages []llm.Message
 	processHistoryMessages(context.Background(), []db.ChatMessage{storedRow(turn)}, "low", testNow, &messages)
 
 	if content, ok := messages[0].Content.(string); !ok || !strings.Contains(content, "]\n[with an image, not attached]\nwhat is this?") {

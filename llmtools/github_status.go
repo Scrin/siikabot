@@ -9,14 +9,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/rs/zerolog/log"
 )
 
 // GitHubStatusToolDefinition returns the tool definition for the GitHub status tool
-var GitHubStatusToolDefinition = aigateway.ToolDefinition{
+var GitHubStatusToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name:        "github_status",
 		Description: "Query GitHub's current operational status and recent incidents. Use this to check if GitHub is experiencing any issues or outages.",
 		Parameters: json.RawMessage(`{

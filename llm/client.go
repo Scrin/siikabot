@@ -1,4 +1,4 @@
-package aigateway
+package llm
 
 import (
 	"bytes"
@@ -8,7 +8,6 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -36,38 +35,19 @@ const httpTimeout = MaxCallTimeout + 15*time.Second
 const retryBaseDelay = 500 * time.Millisecond
 const retryMaxDelay = 4 * time.Second
 
-// Gateway-side retry settings, applied by AI Gateway before the response ever reaches us. These
-// cover a transient upstream blip without costing a client round trip.
-const gatewayMaxAttempts = "2"
-const gatewayRetryDelayMS = "500"
-const gatewayBackoff = "exponential"
-
-// Instrumented so each attempt produces a client span, which Cloudflare's own span then nests
-// under by way of the trace headers set on the request
+// Instrumented so each attempt produces a client span. The transport sends the span's trace context
+// in traceparent, and a gateway that traces, as aigw does, continues the trace under it.
+//
+// Not the fetch guard's dialer: the API is the operator's own and may well be on a private address.
 var httpClient = &http.Client{
 	Timeout:   httpTimeout,
 	Transport: testhooks.Transport(otelhttp.NewTransport(http.DefaultTransport)),
 }
 
-// chatCompletionsURL builds the Unified API URL for the configured account and gateway.
-//
-// This is the OpenAI-compatible endpoint on gateway.ai.cloudflare.com rather than the newer REST
-// API on api.cloudflare.com, and the choice is deliberate: it is the only endpoint that honours
-// cf-aig-otel-trace-id, which is what lets Cloudflare's span join this trace instead of sitting in
-// one of its own. Verified by sending a known trace id to all three candidate endpoints — see T10
-// in OTEL_TRACING_PLAN.md, which also records the probe showing tool calling, image input and
-// cached-token accounting all work here.
-//
-// Cloudflare marks this endpoint deprecated for single-model chat completions while keeping it
-// required for dynamic routing, so it is not going away soon. Should it ever be withdrawn, the way
-// back is /ai/run with the body nested under "input" and the response unwrapped from "result",
-// giving up span nesting and falling back to the metadata correlation that is still sent below.
-//
-// Note that /ai/v1/chat/completions is not an alternative even setting tracing aside: it forwards
-// image content parts to OpenAI models in a shape they reject.
+// chatCompletionsURL is where chat completions are sent: OpenAI's path under the configured base URL
+// of an OpenAI-compatible API, such as https://aigw.example.org/v1
 func chatCompletionsURL() string {
-	return fmt.Sprintf("https://gateway.ai.cloudflare.com/v1/%s/%s/compat/chat/completions",
-		config.CloudflareAccountID, config.CloudflareAIGatewayID)
+	return config.LLMBaseURL + "/chat/completions"
 }
 
 // ImageURL is the image payload of a content part.
@@ -127,13 +107,15 @@ type ChatRequest struct {
 	// provider decides, which with tools offered means the model may call them.
 	ToolChoice string `json:"tool_choice,omitempty"`
 
-	// Metadata travels in the cf-aig-metadata header rather than the body, and Cloudflare turns it
-	// into attributes on its own span and filterable fields in its logs
-	Metadata map[string]string `json:"-"`
+	// Labels say what the request is for, such as its room. They are never sent: an end-to-end test
+	// build hands them to the tests' stand-in for the model (testhooks.LabelModelRequest), which
+	// scripts the model per room.
+	Labels map[string]string `json:"-"`
 
 	// Timeout bounds each attempt at the request, and Attempts is how many it gets when it fails for
 	// a passing reason. Neither has a default: like the rest of the request, they come from the chat
-	// configuration. Neither goes in the body, and the gateway is told the timeout in a header.
+	// configuration. Neither goes in the body: an attempt that runs out of time is cancelled, which
+	// a gateway such as aigw passes on to the backend.
 	Timeout  time.Duration `json:"-"`
 	Attempts int           `json:"-"`
 }
@@ -162,6 +144,27 @@ type Usage struct {
 	CompletionTokens    int                  `json:"completion_tokens"`
 	TotalTokens         int                  `json:"total_tokens"`
 	PromptTokensDetails *PromptTokensDetails `json:"prompt_tokens_details,omitempty"`
+
+	// Cost is what the call cost, in OpenRouter's shape, which aigw reports too. CostCurrency is the
+	// ISO 4217 code aigw adds beside it. Read them through CallCost.
+	Cost         *float64 `json:"cost,omitempty"`
+	CostCurrency string   `json:"cost_currency,omitempty"`
+}
+
+// defaultCostCurrency is the currency of a cost reported without one: OpenRouter's costs are in US
+// dollars, and aigw names any other currency
+const defaultCostCurrency = "USD"
+
+// CallCost returns what the call cost and in which currency. ok is false when the API reported no
+// cost, which means the cost is unknown, never that the call was free.
+func (u *Usage) CallCost() (amount float64, currency string, ok bool) {
+	if u == nil || u.Cost == nil {
+		return 0, "", false
+	}
+	if u.CostCurrency == "" {
+		return *u.Cost, defaultCostCurrency, true
+	}
+	return *u.Cost, u.CostCurrency, true
 }
 
 // CachedPromptTokens returns how many prompt tokens were served from the provider's cache
@@ -183,145 +186,50 @@ type ChatResponse struct {
 	Usage             *Usage   `json:"usage,omitempty"`
 }
 
-// apiError represents a single error in a Cloudflare API response envelope
-type apiError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-// providerError is the error object a provider returns through the compat endpoint.
+// apiError is OpenAI's error object, which OpenAI-compatible APIs answer a failure with.
 //
-// Its code is a string where Cloudflare's is numeric, so it is kept as an any for logging rather
-// than forced into apiError. Classification does not need it: that keys on the HTTP status and the
-// message, both of which are present either way.
-type providerError struct {
+// Its code is a string in OpenAI's shape but may be anything elsewhere, so it is kept as an any for
+// logging. Classification doesn't need it: it keys on the HTTP status and the message.
+type apiError struct {
 	Message string `json:"message"`
 	Type    string `json:"type,omitempty"`
 	Code    any    `json:"code,omitempty"`
 }
 
-// chatCompletionResponse is what the compat endpoint returns: OpenAI's chat completion object at
-// the top level, with no Cloudflare envelope wrapped around it.
+// chatCompletionResponse is a chat completion, or the error object an API answers with instead.
 //
-// Two error shapes have to be accepted because a request can fail on either side of the gateway.
-// The provider's own failures arrive as OpenAI's "error" object, while the gateway's arrive in
-// Cloudflare's "errors" array, and neither is reported by the other.
+// There is no success flag, and an error can arrive with HTTP 200 when a gateway did its job but the
+// provider behind it did not, so the error object is checked whatever the status.
 type chatCompletionResponse struct {
 	ChatResponse
-	Error  *providerError `json:"error,omitempty"`
-	Errors []apiError     `json:"errors,omitempty"`
+	Error *apiError `json:"error,omitempty"`
 }
 
-// failed reports whether the response carries an error in either shape
+// failed reports whether the response carries an error
 func (r chatCompletionResponse) failed() bool {
-	return r.Error != nil || len(r.Errors) > 0
+	return r.Error != nil
 }
 
-// apiErrors normalises whichever error shape arrived into the form classifyResponseError expects
-func (r chatCompletionResponse) apiErrors() []apiError {
-	if r.Error != nil {
-		return []apiError{{Message: r.Error.Message}}
+// errorMessage returns the error's message, empty if there is none
+func (r chatCompletionResponse) errorMessage() string {
+	if r.Error == nil {
+		return ""
 	}
-	return r.Errors
+	return r.Error.Message
 }
 
-// errorCode returns the provider's string code, or the gateway's numeric one rendered as a string.
-// Only used for logging, where knowing which of the two arrived is itself informative.
+// errorCode returns the error's code as a string, for logging only
 func (r chatCompletionResponse) errorCode() string {
-	if r.Error != nil && r.Error.Code != nil {
-		return fmt.Sprint(r.Error.Code)
+	if r.Error == nil || r.Error.Code == nil {
+		return ""
 	}
-	if code, _ := firstError(r.Errors); code != 0 {
-		return strconv.Itoa(code)
-	}
-	return ""
+	return fmt.Sprint(r.Error.Code)
 }
 
-// endpoint builds a full Cloudflare REST API URL for the configured account.
-//
-// Used for the management API — the log poller — and not for inference, which goes to the Unified
-// API instead. See chatCompletionsURL.
-func endpoint(path string) string {
-	return fmt.Sprintf("https://api.cloudflare.com/client/v4/accounts/%s%s", config.CloudflareAccountID, path)
-}
-
-// setManagementAuthHeader authenticates a call to the REST management API on api.cloudflare.com,
-// which takes the Cloudflare token in Authorization
-func setManagementAuthHeader(req *http.Request) {
-	req.Header.Set("Authorization", "Bearer "+config.CloudflareAPIToken)
-}
-
-// setInferenceAuthHeader authenticates a call to the Unified API, which takes the Cloudflare token
-// in cf-aig-authorization instead.
-//
-// Authorization is deliberately left unset: that header is where a provider's own key would go, and
-// Unified Billing means we do not hold one. The gateway is named in the URL here rather than in a
-// cf-aig-gateway-id header.
-func setInferenceAuthHeader(req *http.Request) {
-	req.Header.Set("cf-aig-authorization", "Bearer "+config.CloudflareAPIToken)
-}
-
-// setTraceHeaders asks Cloudflare to emit its span as a child of the current one.
-//
-// This is what puts the gateway's own view of a call — provider-side timing, gen_ai.usage.cost, the
-// full prompt and completion — into the same waterfall as the rest of the turn, rather than in a
-// separate trace reachable only by correlation.
-//
-// Guarded like the metadata below: without a valid span context these would be all-zero ids, and
-// Cloudflare would dutifully attach its span to a trace that does not exist.
-func setTraceHeaders(ctx context.Context, req *http.Request) {
-	sc := trace.SpanContextFromContext(ctx)
-	if !sc.IsValid() {
-		return
-	}
-	req.Header.Set("cf-aig-otel-trace-id", sc.TraceID().String())
-	req.Header.Set("cf-aig-otel-parent-span-id", sc.SpanID().String())
-}
-
-// setInferenceHeaders sets the per-request gateway behaviour for an inference call: a timeout
-// matching the client's own for the attempt, and a small number of gateway-side retries that absorb
-// a transient upstream failure without a client round trip.
-//
-// The gateway measures its timeout to the first part of the response, which for a request that
-// isn't streamed is the whole answer, and it waits out its own last retry however long that takes,
-// so the client's deadline is what bounds that one
-// (developers.cloudflare.com/ai-gateway/configuration/request-handling).
-func setInferenceHeaders(req *http.Request, timeout time.Duration) {
-	req.Header.Set("cf-aig-request-timeout", strconv.FormatInt(timeout.Milliseconds(), 10))
-	req.Header.Set("cf-aig-max-attempts", gatewayMaxAttempts)
-	req.Header.Set("cf-aig-retry-delay", gatewayRetryDelayMS)
-	req.Header.Set("cf-aig-backoff", gatewayBackoff)
-}
-
-// setMetadataHeader attaches request metadata for Cloudflare to record.
-//
-// The business context is the point of it. The trace and span ids are also included, which is now
-// redundant with the trace headers doing the real nesting, but kept for two reasons: metadata is
-// the only one of the two that also reaches the gateway logs, where it makes a log entry traceable
-// back to a turn; and it keeps the association working on its own should the trace headers ever
-// stop being honoured, which is exactly how the REST API behaves.
-func setMetadataHeader(ctx context.Context, req *http.Request, metadata map[string]string) {
-	combined := make(map[string]string, len(metadata)+2)
-	for k, v := range metadata {
-		combined[k] = v
-	}
-
-	// Guarded: an invalid span context would otherwise write all-zero ids that match no trace
-	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
-		combined["siikabot_trace_id"] = sc.TraceID().String()
-		combined["siikabot_span_id"] = sc.SpanID().String()
-	}
-
-	if len(combined) == 0 {
-		return
-	}
-
-	encoded, err := json.Marshal(combined)
-	if err != nil {
-		log.Warn().Ctx(ctx).Err(err).Msg("Failed to encode gateway metadata")
-		return
-	}
-	req.Header.Set("cf-aig-metadata", string(encoded))
+// setAuthHeader authenticates a request with the configured key, as a bearer token, the way
+// OpenAI-compatible APIs take it
+func setAuthHeader(req *http.Request) {
+	req.Header.Set("Authorization", "Bearer "+config.LLMAPIKey)
 }
 
 // maxBodyMessageLength caps how much of a non-JSON error body is repeated into an error message.
@@ -346,15 +254,7 @@ func errorMessageFromBody(body []byte) string {
 	return message
 }
 
-// firstError returns the code and message of the first error in an API response envelope
-func firstError(errs []apiError) (int, string) {
-	if len(errs) == 0 {
-		return 0, ""
-	}
-	return errs[0].Code, errs[0].Message
-}
-
-// SendChatRequest sends a request to the AI Gateway chat API, in up to req.Attempts attempts of at
+// SendChatRequest sends a request to the chat completions API, in up to req.Attempts attempts of at
 // most req.Timeout each
 func SendChatRequest(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
 	if req.Timeout <= 0 || req.Attempts <= 0 {
@@ -363,8 +263,8 @@ func SendChatRequest(ctx context.Context, req ChatRequest) (*ChatResponse, error
 		return nil, err
 	}
 
-	// ChatRequest is already the OpenAI request shape the compat endpoint expects, and the fields
-	// that aren't part of it are tagged json:"-", so this marshals to exactly the right body
+	// ChatRequest is already OpenAI's request shape, and the fields that aren't part of it are tagged
+	// json:"-", so this marshals to exactly the right body
 	jsonData, err := json.Marshal(req)
 	if err != nil {
 		log.Error().Ctx(ctx).Err(err).Str("model", req.Model).Msg("Failed to marshal chat request")
@@ -384,7 +284,7 @@ func SendChatRequest(ctx context.Context, req ChatRequest) (*ChatResponse, error
 	// time a caller is in a tool loop the tools have already run, and some of them write.
 	var lastErr error
 	for attempt := 1; attempt <= req.Attempts; attempt++ {
-		chatResp, kind, err := sendOnce(ctx, req.Model, req.Metadata, jsonData, attempt, req.Timeout)
+		chatResp, kind, err := sendOnce(ctx, req.Model, req.Labels, jsonData, attempt, req.Timeout)
 		if err == nil {
 			recordResponseAttributes(span, chatResp)
 			return chatResp, nil
@@ -433,6 +333,12 @@ func recordResponseAttributes(span trace.Span, resp *ChatResponse) {
 			attribute.Int(attrInputTokens, resp.Usage.PromptTokens),
 			attribute.Int(attrOutputTokens, resp.Usage.CompletionTokens),
 			attribute.Int(attrCachedInputTokens, resp.Usage.CachedPromptTokens()),
+		)
+	}
+	if amount, currency, ok := resp.Usage.CallCost(); ok {
+		span.SetAttributes(
+			attribute.Float64(attrCost, amount),
+			attribute.String(attrCostCurrency, currency),
 		)
 	}
 }
@@ -493,7 +399,7 @@ func waitBeforeRetry(ctx context.Context, attempt int) bool {
 
 // sendOnce performs a single attempt of at most timeout, returning the response or the failure with
 // its classification
-func sendOnce(ctx context.Context, model string, metadata map[string]string, jsonData []byte, attempt int, timeout time.Duration) (*ChatResponse, ErrorKind, error) {
+func sendOnce(ctx context.Context, model string, labels map[string]string, jsonData []byte, attempt int, timeout time.Duration) (*ChatResponse, ErrorKind, error) {
 	ctx, span := tracer.Start(ctx, "gen_ai.chat.attempt",
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.Int(attrAttempt, attempt)))
@@ -510,12 +416,8 @@ func sendOnce(ctx context.Context, model string, metadata map[string]string, jso
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
-	setInferenceAuthHeader(httpReq)
-	setInferenceHeaders(httpReq, timeout)
-	// Both use the attempt's context, so Cloudflare's span hangs off this attempt rather than off
-	// the enclosing call — a retry is then visibly its own subtree
-	setTraceHeaders(ctx, httpReq)
-	setMetadataHeader(ctx, httpReq, metadata)
+	setAuthHeader(httpReq)
+	testhooks.LabelModelRequest(httpReq, labels)
 
 	// Measured around the call itself, so a slow turn can be attributed to the model rather than to
 	// tool execution without reading logs
@@ -537,32 +439,30 @@ func sendOnce(ctx context.Context, model string, metadata map[string]string, jso
 		return nil, kind, fmt.Errorf("failed to read chat response: %w", err)
 	}
 
-	var compatResp chatCompletionResponse
-	parseErr := json.Unmarshal(body, &compatResp)
+	var parsed chatCompletionResponse
+	parseErr := json.Unmarshal(body, &parsed)
 
 	// A failure shows up either in the HTTP status or in an error object in the body. There is no
-	// success flag on this endpoint, so an error-shaped body is the only signal when the status
-	// itself is 200 — which happens when the gateway succeeds but the provider behind it does not.
+	// success flag, so an error-shaped body is the only signal when the status itself is 200, which
+	// happens when a gateway succeeds but the provider behind it does not.
 	//
 	// The status is checked before the body is required to parse, because a failed response is not
-	// guaranteed to be JSON. The compat endpoint forwards some provider errors through verbatim, and
-	// not every provider answers in JSON: DeepSeek rejects a bad credential with the bare string
-	// "Authentication Fails (governor)". Parsing first turned that plain 401 into a parse_error,
-	// which reported the wrong metric and buried the actual cause. The /ai/run endpoint always
-	// wrapped errors in Cloudflare's own envelope, so this only became reachable on this endpoint.
-	if resp.StatusCode >= 400 || (parseErr == nil && compatResp.failed()) {
-		errs := compatResp.apiErrors()
+	// guaranteed to be JSON. Gateways pass some provider errors through verbatim, and not every
+	// provider answers in JSON: DeepSeek rejects a bad credential with the bare string
+	// "Authentication Fails (governor)". Parsing first would turn that plain 401 into a parse_error,
+	// which reports the wrong metric and buries the actual cause.
+	if resp.StatusCode >= 400 || (parseErr == nil && parsed.failed()) {
+		errorMessage := parsed.errorMessage()
 		if parseErr != nil {
 			// Nothing structured to read, so the body itself is the best description available
-			errs = []apiError{{Message: errorMessageFromBody(body)}}
+			errorMessage = errorMessageFromBody(body)
 		}
-		_, errorMessage := firstError(errs)
-		errorKind := classifyResponseError(resp.StatusCode, errs)
+		errorKind := classifyResponseError(resp.StatusCode, errorMessage)
 		recordFailure(ctx, model, errorKind, startTime)
 		log.Error().Ctx(ctx).
 			Str("model", model).
 			Int("status_code", resp.StatusCode).
-			Str("error_code", compatResp.errorCode()).
+			Str("error_code", parsed.errorCode()).
 			Str("error_kind", string(errorKind)).
 			Str("error_message", errorMessage).
 			Str("response", string(body)).
@@ -584,7 +484,7 @@ func sendOnce(ctx context.Context, model string, metadata map[string]string, jso
 		return nil, ErrorKindParseError, fmt.Errorf("failed to parse chat response: %w", parseErr)
 	}
 
-	chatResp := compatResp.ChatResponse
+	chatResp := parsed.ChatResponse
 
 	log.Trace().Ctx(ctx).
 		Str("model", model).
@@ -596,13 +496,16 @@ func sendOnce(ctx context.Context, model string, metadata map[string]string, jso
 
 	if chatResp.Usage != nil {
 		cachedTokens := chatResp.Usage.CachedPromptTokens()
-		log.Debug().Ctx(ctx).
+		event := log.Debug().Ctx(ctx).
 			Str("model", model).
 			Int("prompt_tokens", chatResp.Usage.PromptTokens).
 			Int("completion_tokens", chatResp.Usage.CompletionTokens).
 			Int("cached_prompt_tokens", cachedTokens).
-			Int("total_tokens", chatResp.Usage.TotalTokens).
-			Msg("Chat API token usage")
+			Int("total_tokens", chatResp.Usage.TotalTokens)
+		if amount, currency, ok := chatResp.Usage.CallCost(); ok {
+			event = event.Float64("cost", amount).Str("cost_currency", currency)
+		}
+		event.Msg("Chat API token usage")
 		metrics.RecordChatTokens(model, chatResp.Usage.PromptTokens, chatResp.Usage.CompletionTokens)
 		metrics.RecordChatCachedTokens(model, cachedTokens, chatResp.Usage.PromptTokens)
 	}

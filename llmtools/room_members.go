@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/rs/zerolog/log"
 )
 
@@ -44,9 +44,9 @@ func (m RoomMember) label() string {
 //
 // It sees the members of that one room only, which the chat turn puts in the context, so that no
 // lookup reaches into another room the bot is in.
-var RoomMembersToolDefinition = aigateway.ToolDefinition{
+var RoomMembersToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name:        "find_room_members",
 		Description: "Find members of this room by part of their name or user ID. Use it in a room too large for all of its members to be listed for you, to find someone a message refers to.",
 		Parameters: json.RawMessage(`{

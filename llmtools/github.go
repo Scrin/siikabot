@@ -10,15 +10,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/webfetch"
 	"github.com/rs/zerolog/log"
 )
 
 // GitHubIssueToolDefinition returns the tool definition for the GitHub issue retrieval tool
-var GitHubIssueToolDefinition = aigateway.ToolDefinition{
+var GitHubIssueToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name:        "get_github_issue",
 		Description: "Retrieve details about a GitHub issue or pull request",
 		Parameters: json.RawMessage(`{

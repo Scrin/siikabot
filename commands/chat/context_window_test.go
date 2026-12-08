@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 )
 
 // sizedText produces a message whose estimated cost is approximately the requested token count
@@ -267,7 +267,7 @@ func TestBudgetMeasuresToolResultsAsReplayed(t *testing.T) {
 	}
 
 	// The budget has to measure exactly the text the replay produces
-	var messages []aigateway.Message
+	var messages []llm.Message
 	processHistoryMessages(context.Background(), history, "low", testNow, &messages)
 	replayed := make(map[string]string)
 	for _, msg := range messages {

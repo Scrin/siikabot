@@ -11,14 +11,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/rs/zerolog/log"
 )
 
 // ElectricityPricesToolDefinition returns the tool definition for the electricity prices tool
-var ElectricityPricesToolDefinition = aigateway.ToolDefinition{
+var ElectricityPricesToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name:        "get_electricity_prices",
 		Description: "Get detailed electricity prices in Finland for a specific date at 1 hour resolution",
 		Parameters: json.RawMessage(`{

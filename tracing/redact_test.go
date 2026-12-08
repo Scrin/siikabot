@@ -83,7 +83,7 @@ func TestGoogleSearchKeyNeverReachesAnExporter(t *testing.T) {
 func TestRedactURLLeavesInnocentURLsExactlyAsTheyWere(t *testing.T) {
 	for _, raw := range []string{
 		"https://opendata.fmi.fi/wfs?place=Espoo&request=getFeature&service=WFS&version=2.0.0",
-		"https://api.cloudflare.com/client/v4/accounts/abc/ai/run",
+		"https://llm.example.org/v1/chat/completions",
 		"https://matrix.example.org/_matrix/client/v3/rooms/%21room:example.org/typing/@bot:example.org",
 		"not a url at all",
 		"",

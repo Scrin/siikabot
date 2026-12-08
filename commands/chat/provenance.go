@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/webfetch"
 )
 
@@ -20,12 +20,12 @@ import (
 // order. Whatever the model wrote doesn't count, and nor does a tool repeating it back later: its answers, the
 // arguments of its tool calls, and the bot's own messages that the room's messages quote. The system messages
 // don't count either: they hold the bot's memories, which the model wrote.
-func withFetchProvenance(ctx context.Context, messages []aigateway.Message, tools []aigateway.ToolDefinition) context.Context {
+func withFetchProvenance(ctx context.Context, messages []llm.Message, tools []llm.ToolDefinition) context.Context {
 	return webfetch.WithProvenance(ctx, fetchProvenance(messages, tools))
 }
 
 // fetchProvenance works out the rule for withFetchProvenance
-func fetchProvenance(messages []aigateway.Message, tools []aigateway.ToolDefinition) webfetch.Provenance {
+func fetchProvenance(messages []llm.Message, tools []llm.ToolDefinition) webfetch.Provenance {
 	trusted := make(map[string]bool, len(tools))
 	for _, tool := range tools {
 		trusted[tool.Function.Name] = tool.Trusted
@@ -71,11 +71,11 @@ func fetchProvenance(messages []aigateway.Message, tools []aigateway.ToolDefinit
 }
 
 // messageText returns the text of a message, without any images in it
-func messageText(msg aigateway.Message) string {
+func messageText(msg llm.Message) string {
 	switch content := msg.Content.(type) {
 	case string:
 		return content
-	case []aigateway.ContentPart:
+	case []llm.ContentPart:
 		texts := make([]string, 0, len(content))
 		for _, part := range content {
 			texts = append(texts, part.Text)

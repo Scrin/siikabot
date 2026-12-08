@@ -3,6 +3,7 @@
 package testhooks
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/netip"
@@ -44,6 +45,22 @@ func (r redirect) RoundTrip(req *http.Request) (*http.Response, error) {
 	req.Header.Set("X-E2E-Scheme", req.URL.Scheme)
 	req.URL.Scheme, req.URL.Host = netURL.Scheme, netURL.Host
 	return r.next.RoundTrip(req)
+}
+
+// modelLabelsHeader is the header a request to the model carries its labels in, as JSON, for the stand-in to script
+// the model per room by: fakenet.LabelsHeader, which can't be imported from here
+const modelLabelsHeader = "X-E2E-Labels"
+
+// LabelModelRequest tells the tests' stand-in for the model what a request to it is for, in modelLabelsHeader
+func LabelModelRequest(req *http.Request, labels map[string]string) {
+	if len(labels) == 0 {
+		return
+	}
+	encoded, err := json.Marshal(labels)
+	if err != nil {
+		panic("testhooks: a model request's labels don't encode: " + err.Error())
+	}
+	req.Header.Set(modelLabelsHeader, string(encoded))
 }
 
 // AllowAddress reports whether the fetch guard lets a connection reach an address it would otherwise refuse: the

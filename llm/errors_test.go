@@ -1,4 +1,4 @@
-package aigateway
+package llm
 
 import (
 	"context"
@@ -10,32 +10,45 @@ import (
 	"testing"
 )
 
-// TestClassifyResponseErrorFromRealFailures uses the error shapes actually observed from the
-// gateway, so the classifier is pinned to reality rather than to guesses about it.
+// TestClassifyResponseErrorFromRealFailures uses the failures aigw answers with, its own and those
+// of the backends it passes through, so the classifier is pinned to reality rather than to guesses
+// about it.
 func TestClassifyResponseErrorFromRealFailures(t *testing.T) {
 	cases := []struct {
 		name       string
 		statusCode int
-		errs       []apiError
+		message    string
 		want       ErrorKind
 	}{
 		{
 			name:       "unknown model",
 			statusCode: http.StatusNotFound,
-			errs:       []apiError{{Code: 7003, Message: "Model not found: openai/definitely-not-a-real-model"}},
+			message:    `model "openrouter/definitely-not-a-real-model" not found`,
 			want:       ErrorKindModelNotFound,
 		},
 		{
-			name:       "token missing the AI Gateway permission",
-			statusCode: http.StatusForbidden,
-			errs:       []apiError{{Code: 10000, Message: "Authentication error"}},
+			name:       "wrong key",
+			statusCode: http.StatusUnauthorized,
+			message:    "invalid credentials",
 			want:       ErrorKindAuth,
 		},
 		{
-			name:       "wholesale throttling",
-			statusCode: http.StatusOK,
-			errs:       []apiError{{Code: 7003, Message: "Wholesale rate limit exceeded for this gateway. Please reduce request rate or use BYOK."}},
-			want:       ErrorKindRateLimited,
+			name:       "backend not ready",
+			statusCode: http.StatusServiceUnavailable,
+			message:    `model "openrouter/x": its backend's models haven't been discovered yet; try again shortly`,
+			want:       ErrorKindProviderError,
+		},
+		{
+			name:       "backend unreachable",
+			statusCode: http.StatusBadGateway,
+			message:    "the backend couldn't be reached (connect_error)",
+			want:       ErrorKindProviderError,
+		},
+		{
+			name:       "aigw's own timeout",
+			statusCode: http.StatusGatewayTimeout,
+			message:    "the backend didn't finish within 10m0s",
+			want:       ErrorKindTimeout,
 		},
 		{
 			name:       "explicit rate limit status",
@@ -43,28 +56,29 @@ func TestClassifyResponseErrorFromRealFailures(t *testing.T) {
 			want:       ErrorKindRateLimited,
 		},
 		{
+			name:       "throttling reported as a success",
+			statusCode: http.StatusOK,
+			message:    "Rate limit exceeded: free-models-per-day",
+			want:       ErrorKindRateLimited,
+		},
+		{
 			name:       "rejected request body",
 			statusCode: http.StatusBadRequest,
-			errs:       []apiError{{Code: 7003, Message: "Model execution failed (User Input Error): Unknown parameter: 'image'."}},
+			message:    "Unknown parameter: 'image'.",
 			want:       ErrorKindBadRequest,
 		},
 		{
-			name:       "provider outage",
-			statusCode: http.StatusBadGateway,
-			errs:       []apiError{{Code: 1, Message: "upstream failure"}},
+			name:       "provider failure reported as a success",
+			statusCode: http.StatusOK,
+			message:    "upstream failure",
 			want:       ErrorKindProviderError,
-		},
-		{
-			name:       "gateway timeout",
-			statusCode: http.StatusGatewayTimeout,
-			want:       ErrorKindTimeout,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := classifyResponseError(tc.statusCode, tc.errs); got != tc.want {
-				t.Errorf("classifyResponseError(%d) = %q, want %q", tc.statusCode, got, tc.want)
+			if got := classifyResponseError(tc.statusCode, tc.message); got != tc.want {
+				t.Errorf("classifyResponseError(%d, %q) = %q, want %q", tc.statusCode, tc.message, got, tc.want)
 			}
 		})
 	}
@@ -124,9 +138,8 @@ func TestErrorKindsAreBounded(t *testing.T) {
 	}
 
 	// A message carrying something room-shaped must not leak into the label
-	got := classifyResponseError(http.StatusBadRequest, []apiError{
-		{Code: 1, Message: "failure in room !secretroom:example.org for user @someone:example.org"},
-	})
+	got := classifyResponseError(http.StatusBadRequest,
+		"failure in room !secretroom:example.org for user @someone:example.org")
 
 	if !known[got] {
 		t.Errorf("classifier produced an unbounded label value: %q", got)
@@ -152,7 +165,7 @@ func TestCachedPromptTokens(t *testing.T) {
 }
 
 // TestUsageParsesCachedTokens verifies the field is read from a real response body, including the
-// sibling fields the compat endpoint returns alongside it
+// sibling fields an API returns alongside it
 func TestUsageParsesCachedTokens(t *testing.T) {
 	body := []byte(`{
 		"choices": [{"message": {"role": "assistant", "content": "hi"}}],

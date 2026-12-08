@@ -51,7 +51,7 @@ func newDashboardWorld(t *testing.T, e *environment, admin *Dashboard) *dashboar
 	// A memory in each room, a turn that fails, and a pass that forms a memory of the group room
 	e.Model.Script(t, w.room.ID.String(), func(req fakenet.ModelRequest) fakenet.Reply {
 		switch {
-		case req.Metadata["kind"] == "reflection":
+		case req.Labels["kind"] == "reflection":
 			return fakenet.CallTool("pass-1", "update_room_memories",
 				fmt.Sprintf(`{"changes":[{"action":"add","memory":"The room talks about %s"}]}`, w.roomMemory))
 		case len(req.TurnToolResults()) > 0:

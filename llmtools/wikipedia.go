@@ -11,16 +11,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/config"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/webfetch"
 	"github.com/rs/zerolog/log"
 )
 
 // WikipediaToolDefinition returns the tool definition for the Wikipedia tool
-var WikipediaToolDefinition = aigateway.ToolDefinition{
+var WikipediaToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name:        "wikipedia_summary",
 		Description: "Get a summary of a Wikipedia article. Returns the article title, a brief summary, and the URL. Useful for quick factual lookups.",
 		Parameters: json.RawMessage(`{

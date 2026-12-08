@@ -6,15 +6,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
+	"github.com/Scrin/siikabot/llm"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
-func responseWith(content any) *aigateway.ChatResponse {
-	return &aigateway.ChatResponse{Choices: []aigateway.Choice{{
-		Message:      aigateway.Message{Role: "assistant", Content: content},
+func responseWith(content any) *llm.ChatResponse {
+	return &llm.ChatResponse{Choices: []llm.Choice{{
+		Message:      llm.Message{Role: "assistant", Content: content},
 		FinishReason: "stop",
 	}}}
 }

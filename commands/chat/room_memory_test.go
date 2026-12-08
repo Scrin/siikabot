@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 )
 
 // reflectionTime is when the conversations in these tests happened
@@ -32,8 +32,8 @@ func answerRow(eventID, message string) db.ChatMessage {
 }
 
 // changesCall is a call of the tool a pass says what to change with
-func changesCall(arguments string) []aigateway.ToolCall {
-	return []aigateway.ToolCall{{ID: "call_1", Type: "function", Function: aigateway.ToolFunction{
+func changesCall(arguments string) []llm.ToolCall {
+	return []llm.ToolCall{{ID: "call_1", Type: "function", Function: llm.ToolFunction{
 		Name: reflectionTool.Function.Name, Arguments: arguments,
 	}}}
 }
@@ -270,7 +270,7 @@ func TestMemoryChangesThatCantBeRead(t *testing.T) {
 		t.Error("cut-off arguments were read")
 	}
 
-	other := []aigateway.ToolCall{{ID: "call_1", Type: "function", Function: aigateway.ToolFunction{Name: "memory", Arguments: "{}"}}}
+	other := []llm.ToolCall{{ID: "call_1", Type: "function", Function: llm.ToolFunction{Name: "memory", Arguments: "{}"}}}
 	if _, err := memoryChanges(other, nil); err == nil {
 		t.Error("a call of another tool was read as changes")
 	}

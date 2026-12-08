@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 )
 
 var renderTime = time.Date(2026, 9, 25, 14, 2, 0, 0, time.UTC)
@@ -321,7 +321,7 @@ func TestUserContentAttachesImagesInTheOrderTheTextShowsThem(t *testing.T) {
 	}
 	turn.Images = []db.ChatImage{testImage("$alice"), testImage("$link"), testImage("$reply")}
 
-	parts, ok := userContent(turn, "low").([]aigateway.ContentPart)
+	parts, ok := userContent(turn, "low").([]llm.ContentPart)
 	if !ok {
 		t.Fatalf("userContent() = %#v, want content parts", userContent(turn, "low"))
 	}
@@ -359,7 +359,7 @@ func TestUserContentWithAutomaticDetail(t *testing.T) {
 	turn.HasImage = true
 	turn.Images = []db.ChatImage{testImage("$alice")}
 
-	parts := userContent(turn, imageDetailAuto).([]aigateway.ContentPart)
+	parts := userContent(turn, imageDetailAuto).([]llm.ContentPart)
 	if parts[1].ImageURL.Detail != "" {
 		t.Errorf("detail = %q, want it left out", parts[1].ImageURL.Detail)
 	}

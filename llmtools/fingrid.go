@@ -8,15 +8,15 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/config"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/rs/zerolog/log"
 )
 
 // FingridToolDefinition returns the tool definition for the Fingrid power production tool
-var FingridToolDefinition = aigateway.ToolDefinition{
+var FingridToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name:        "get_fingrid_power_stats",
 		Description: "Get power production statistics from Fingrid for Finland's power system at a specific time",
 		Parameters: json.RawMessage(`{

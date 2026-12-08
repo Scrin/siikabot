@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/metrics"
 	"github.com/rs/zerolog/log"
 )
@@ -111,13 +111,13 @@ func historyImages(history []db.ChatMessage) (int, int) {
 // counted by their text only: a base64 image bears no relation to its token cost, and counting the
 // data URI would swamp the estimate with a number that means nothing. The images are estimated from
 // their size where they are attached, with estimateImageTokens.
-func estimateMessageTokens(messages []aigateway.Message) int {
+func estimateMessageTokens(messages []llm.Message) int {
 	total := 0
 	for _, msg := range messages {
 		switch content := msg.Content.(type) {
 		case string:
 			total += estimateTokens(content)
-		case []aigateway.ContentPart:
+		case []llm.ContentPart:
 			for _, part := range content {
 				total += estimateTokens(part.Text)
 			}

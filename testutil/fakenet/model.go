@@ -9,12 +9,16 @@ import (
 	"time"
 )
 
-// The hosts of the AI gateway: the Unified API the bot asks the model through, and the REST API whose logs it
-// polls
+// The model API the bot is pointed at: its host, base URL and key
 const (
-	GatewayHost       = "gateway.ai.cloudflare.com"
-	CloudflareAPIHost = "api.cloudflare.com"
+	ModelHost    = "llm.example.org"
+	ModelBaseURL = "https://" + ModelHost + "/v1"
+	ModelAPIKey  = "e2e-llm-key"
 )
+
+// LabelsHeader is where an e2e build of the bot tells the model what a request is for (testhooks.LabelModelRequest).
+// The bot doesn't send it otherwise.
+const LabelsHeader = "X-E2E-Labels"
 
 // DefaultAnswer is what the model answers when its room has no script
 const DefaultAnswer = "This is the end-to-end test model."
@@ -27,8 +31,9 @@ type ModelRequest struct {
 	MaxTokens int               `json:"max_tokens"`
 	// ToolChoice is "none" when the model mustn't call tools, as past the tool limit
 	ToolChoice json.RawMessage `json:"tool_choice"`
-	// Metadata is what the bot sent in cf-aig-metadata: the room, the sender and the iteration
-	Metadata map[string]string `json:"-"`
+	// Labels say what the request is for: its room, its sender, which of the turn's calls it is, and for a pass
+	// over a room, its kind
+	Labels map[string]string `json:"-"`
 }
 
 // Message is a message in a request to the model
@@ -165,8 +170,8 @@ func CallTool(id, name, arguments string) Reply {
 // Script decides the model's reply to a request
 type Script func(req ModelRequest) Reply
 
-// Model stands in for the AI gateway. Requests are kept by the room in their metadata, and each room can have
-// a script of its own, so tests running at the same time in rooms of their own never see each other's.
+// Model stands in for the model API. Requests are kept by the room in their labels, and each room can have a script
+// of its own, so tests running at the same time in rooms of their own never see each other's.
 type Model struct {
 	mu       sync.Mutex
 	scripts  map[string]Script
@@ -208,13 +213,14 @@ func (m *Model) Saw(roomID, text string) bool {
 }
 
 func (m *Model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Host == CloudflareAPIHost || strings.Contains(r.URL.Path, "/logs") {
-		// The log poller's page of gateway logs: none
-		writeJSON(w, map[string]any{"success": true, "errors": []any{}, "result": []any{}})
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
+		http.Error(w, "fakenet: the model doesn't serve "+r.Method+" "+r.URL.Path, http.StatusNotFound)
 		return
 	}
-	if !strings.HasSuffix(r.URL.Path, "/compat/chat/completions") {
-		http.Error(w, "fakenet: the model doesn't serve "+r.URL.Path, http.StatusNotFound)
+	// As a gateway would, so every test shows the bot sends its key
+	if r.Header.Get("Authorization") != "Bearer "+ModelAPIKey {
+		http.Error(w, `{"error":{"message":"fakenet: invalid credentials","type":"authentication_error"}}`,
+			http.StatusUnauthorized)
 		return
 	}
 
@@ -223,8 +229,8 @@ func (m *Model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fakenet: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	_ = json.Unmarshal([]byte(r.Header.Get("cf-aig-metadata")), &req.Metadata)
-	room := req.Metadata["room_id"]
+	_ = json.Unmarshal([]byte(r.Header.Get(LabelsHeader)), &req.Labels)
+	room := req.Labels["room_id"]
 
 	m.mu.Lock()
 	m.requests[room] = append(m.requests[room], req)
@@ -268,7 +274,9 @@ func (m *Model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"model":   req.Model,
 		"created": time.Now().Unix(),
 		"choices": []any{map[string]any{"index": 0, "message": message, "finish_reason": finish}},
-		"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110},
+		// With a cost, as aigw reports it
+		"usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110,
+			"cost": 0.0001, "cost_currency": "USD"},
 	})
 }
 

@@ -1,4 +1,4 @@
-package aigateway
+package llm
 
 import (
 	"context"

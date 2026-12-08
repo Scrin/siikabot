@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/metrics"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -376,7 +376,7 @@ func TestMetricBucketsCoverTheSettings(t *testing.T) {
 		"siikabot_chat_prompt_component_tokens":     maxContextTokensBound,
 		"siikabot_chat_request_duration_seconds":    maxTurnTimeout.Seconds(),
 		"siikabot_chat_turn_phase_duration_seconds": maxTurnTimeout.Seconds(),
-		"siikabot_chat_api_call_duration_seconds":   aigateway.MaxCallTimeout.Seconds(),
+		"siikabot_chat_api_call_duration_seconds":   llm.MaxCallTimeout.Seconds(),
 		// A pass is bounded by turn_timeout
 		"siikabot_room_memory_reflection_duration_seconds": maxTurnTimeout.Seconds(),
 	} {

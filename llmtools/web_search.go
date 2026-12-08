@@ -9,17 +9,17 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/config"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/tracing"
 	"github.com/Scrin/siikabot/webfetch"
 	"github.com/rs/zerolog/log"
 )
 
 // WebSearchToolDefinition returns the tool definition for the web search tool
-var WebSearchToolDefinition = aigateway.ToolDefinition{
+var WebSearchToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name: "web_search",
 		Description: "Search the web for information using Google. Use this tool to find up-to-date information about topics, definitions, or facts that you might not know about, " +
 			"and to find the URL of a page instead of guessing it. Snippets are short and can be out of date: when the details matter, read the page with get_web_content.",

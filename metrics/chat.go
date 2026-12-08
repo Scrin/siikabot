@@ -18,7 +18,7 @@ var chatTokens = makeCollector(prometheus.NewCounterVec(prometheus.CounterOpts{
 
 // Failures are counted separately from chatAPICalls rather than by adding a label to it, so the
 // existing success/failure counter keeps its meaning and cardinality. error_kind is a closed set
-// defined in the aigateway package; nothing derived from a message body may be used as a label,
+// defined in the llm package; nothing derived from a message body may be used as a label,
 // since the metrics endpoint is public.
 var chatAPIErrors = makeCollector(prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: metricPrefix + "chat_api_errors_count",

@@ -10,9 +10,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 )
 
 // Several people may be talking to the bot in the same room, so every user message reaches the
@@ -107,9 +107,9 @@ func userContent(turn db.UserTurn, detail string) any {
 		return text
 	}
 
-	parts := []aigateway.ContentPart{{Type: "text", Text: text}}
+	parts := []llm.ContentPart{{Type: "text", Text: text}}
 	for _, image := range images {
-		parts = append(parts, aigateway.ContentPart{Type: "image_url", ImageURL: &aigateway.ImageURL{
+		parts = append(parts, llm.ContentPart{Type: "image_url", ImageURL: &llm.ImageURL{
 			URL:    "data:" + image.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(image.Data),
 			Detail: requestImageDetail(detail),
 		}})

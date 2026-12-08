@@ -1,4 +1,4 @@
-package aigateway
+package llm
 
 import (
 	"context"
@@ -54,15 +54,14 @@ func classifyTransportError(err error) ErrorKind {
 }
 
 // classifyResponseError classifies a failure reported by a response, from its HTTP status and the
-// error envelope the API returns.
+// message of the error the API returned.
 //
 // The status is the more reliable signal, so it is consulted first; the message is only inspected
 // for cases the status cannot distinguish, such as a rate limit surfaced as a generic failure.
-func classifyResponseError(statusCode int, errs []apiError) ErrorKind {
-	_, message := firstError(errs)
+func classifyResponseError(statusCode int, message string) ErrorKind {
 	lowered := strings.ToLower(message)
 
-	// Checked ahead of the status because the gateway reports its own throttling with a variety of
+	// Checked ahead of the status because gateways and providers report throttling with a variety of
 	// statuses, and being throttled is worth telling apart from an upstream failure
 	if strings.Contains(lowered, "rate limit") {
 		return ErrorKindRateLimited
@@ -90,7 +89,7 @@ func classifyResponseError(statusCode int, errs []apiError) ErrorKind {
 		return ErrorKindBadRequest
 	}
 
-	// A failure reported in the envelope while the status said success
+	// A failure reported in an error object while the status said success
 	if message != "" {
 		return ErrorKindProviderError
 	}

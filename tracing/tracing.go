@@ -135,8 +135,8 @@ func Tracer(scope string) trace.Tracer {
 
 // TraceID returns the trace id of the span in this context, or an empty string when there is none.
 //
-// Used where a trace id has to travel outside the tracing system entirely: into a Matrix reply's
-// debug data, or into Cloudflare's request metadata.
+// Used where a trace id has to travel outside the tracing system entirely, such as into a Matrix
+// reply's debug data.
 func TraceID(ctx context.Context) string {
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
 		return sc.TraceID().String()

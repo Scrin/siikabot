@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/webfetch"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/net/publicsuffix"
@@ -21,9 +21,9 @@ const dnsTimeout = 10 * time.Second
 var dnsResolver = net.DefaultResolver
 
 // DNSToolDefinition returns the tool definition for the DNS lookup tool
-var DNSToolDefinition = aigateway.ToolDefinition{
+var DNSToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name:        "dns_lookup",
 		Description: "Look up DNS records for a public domain name. Returns A (IPv4), AAAA (IPv6), MX (mail servers), TXT, CNAME, and NS (nameserver) records.",
 		Parameters: json.RawMessage(`{

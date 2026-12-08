@@ -5,24 +5,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
+	"github.com/Scrin/siikabot/llm"
 )
 
 func TestAsksOnlyForTools(t *testing.T) {
-	toolCall := aigateway.ToolCall{ID: "call_1", Type: "function",
-		Function: aigateway.ToolFunction{Name: "web_search", Arguments: `{"query":"letsencrypt"}`}}
+	toolCall := llm.ToolCall{ID: "call_1", Type: "function",
+		Function: llm.ToolFunction{Name: "web_search", Arguments: `{"query":"letsencrypt"}`}}
 
 	tests := []struct {
 		name      string
 		content   any
-		toolCalls []aigateway.ToolCall
+		toolCalls []llm.ToolCall
 		want      bool
 	}{
 		{"an answer", "It's sunny.", nil, false},
 		{"no answer and no calls", "", nil, false},
-		{"a tool call", "", []aigateway.ToolCall{toolCall}, true},
-		{"a tool call with no content", nil, []aigateway.ToolCall{toolCall}, true},
-		{"an answer with a tool call", "It's sunny.", []aigateway.ToolCall{toolCall}, false},
+		{"a tool call", "", []llm.ToolCall{toolCall}, true},
+		{"a tool call with no content", nil, []llm.ToolCall{toolCall}, true},
+		{"an answer with a tool call", "It's sunny.", []llm.ToolCall{toolCall}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -39,11 +39,11 @@ func TestAsksOnlyForTools(t *testing.T) {
 // parsing tool calls rather than passing them on as the answer, but doesn't let the model call them,
 // and tells it why
 func TestToolLimitRequest(t *testing.T) {
-	tools := []aigateway.ToolDefinition{{Type: "function",
-		Function: aigateway.FunctionSchema{Name: "web_search", Parameters: json.RawMessage(`{"type":"object"}`)}}}
-	messages := make([]aigateway.Message, 2, 8)
-	messages[0] = aigateway.Message{Role: "system", Content: "You are a bot."}
-	messages[1] = aigateway.Message{Role: "tool", Content: "Results", ToolCallID: "call_1"}
+	tools := []llm.ToolDefinition{{Type: "function",
+		Function: llm.FunctionSchema{Name: "web_search", Parameters: json.RawMessage(`{"type":"object"}`)}}}
+	messages := make([]llm.Message, 2, 8)
+	messages[0] = llm.Message{Role: "system", Content: "You are a bot."}
+	messages[1] = llm.Message{Role: "tool", Content: "Results", ToolCallID: "call_1"}
 
 	cfg := seededConfig()
 	req := toolLimitRequest(cfg, messages, tools, map[string]string{"iteration": "5"})

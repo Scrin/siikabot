@@ -7,16 +7,16 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/webfetch"
 	"github.com/rs/zerolog/log"
 )
 
 // WebToolDefinition returns the tool definition for the web content fetching tool
-var WebToolDefinition = aigateway.ToolDefinition{
+var WebToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name: "get_web_content",
 		Description: "Read a web page, plain text, JSON, XML or a PDF. For a web page, you get its main content as " +
 			"markdown, with its title, site, author and publish date when known. A long page comes in parts: the end " +

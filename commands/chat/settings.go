@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/rs/zerolog"
 )
 
@@ -76,7 +76,7 @@ const (
 	maxModelAttemptsBound  = 5
 )
 
-// The bounds of the settings of time. The most model_timeout can be is aigateway.MaxCallTimeout,
+// The bounds of the settings of time. The most model_timeout can be is llm.MaxCallTimeout,
 // which the client's own backstop is set above.
 const (
 	minTurnTimeout  = 30 * time.Second
@@ -103,8 +103,9 @@ var settings = []setting{
 		key:     "model",
 		group:   "Model",
 		summary: "the model that answers every turn",
-		help: "The model that answers every turn, named as the AI Gateway knows it. It has to take images as well as " +
-			"text: an image stays in the conversation after the turn it was sent in, so any turn may show the model one.",
+		help: "The model that answers every turn, named as the model API knows it: `<backend>/<model>` for aigw. It " +
+			"has to take images as well as text: an image stays in the conversation after the turn it was sent in, " +
+			"so any turn may show the model one.",
 		allowed: func(db.ChatConfig) string { return "a model name without spaces, of a model that takes images" },
 		example: "<name>",
 		show:    func(cfg db.ChatConfig) string { return cfg.Model },
@@ -184,7 +185,7 @@ var settings = []setting{
 		allowed: func(cfg db.ChatConfig) string {
 			return fmt.Sprintf("%s to %s, and longer than a model call can take with every attempt (%s)",
 				formatDuration(minTurnTimeout), formatDuration(maxTurnTimeout),
-				formatDuration(roundUpToSecond(aigateway.WorstCaseCall(cfg.ModelTimeout, cfg.ModelAttempts))))
+				formatDuration(roundUpToSecond(llm.WorstCaseCall(cfg.ModelTimeout, cfg.ModelAttempts))))
 		},
 		example: "10m",
 		show:    func(cfg db.ChatConfig) string { return formatDuration(cfg.TurnTimeout) },
@@ -196,19 +197,20 @@ var settings = []setting{
 		key:     "model_timeout",
 		group:   "Time",
 		summary: "the longest one attempt at a model call may take",
-		help: "How long one attempt at a model call may take. The AI Gateway is asked to give up at the same point. A " +
-			"slow model, or one that reasons at length, needs more. An attempt that runs out of time is made again, " +
-			"up to model_attempts times, and all of the attempts have to fit in turn_timeout.\n\n" +
+		help: "How long one attempt at a model call may take. The bot gives up on the attempt at that point, which " +
+			"cancels the model API's call with it. A slow model, or one that reasons at length, needs more. An " +
+			"attempt that runs out of time is made again, up to model_attempts times, and all of the attempts have " +
+			"to fit in turn_timeout.\n\n" +
 			"To give a slow model more time: `!chat set model_timeout 2m turn_timeout 10m`",
 		allowed: func(cfg db.ChatConfig) string {
 			return fmt.Sprintf("%s to %s, with %d attempts of it fitting in `turn_timeout` (%s)",
-				formatDuration(minModelTimeout), formatDuration(aigateway.MaxCallTimeout), cfg.ModelAttempts,
+				formatDuration(minModelTimeout), formatDuration(llm.MaxCallTimeout), cfg.ModelAttempts,
 				formatDuration(cfg.TurnTimeout))
 		},
 		example: "30s",
 		show:    func(cfg db.ChatConfig) string { return formatDuration(cfg.ModelTimeout) },
 		set: func(cfg *db.ChatConfig, value string) error {
-			return setDuration(&cfg.ModelTimeout, "model_timeout", value, minModelTimeout, aigateway.MaxCallTimeout)
+			return setDuration(&cfg.ModelTimeout, "model_timeout", value, minModelTimeout, llm.MaxCallTimeout)
 		},
 	},
 	{
@@ -218,8 +220,8 @@ var settings = []setting{
 		help: "How many times a model call is tried when it fails for a reason that may pass: the network, a timeout, " +
 			"a rate limit, or the provider failing. A request the provider rejects isn't tried again, since it would " +
 			"fail the same way. The wait before each retry starts at about half a second and doubles, up to a few " +
-			"seconds, and all of the attempts have to fit in turn_timeout. The AI Gateway also retries a failed " +
-			"request once by itself, before the bot sees the failure.",
+			"seconds, and all of the attempts have to fit in turn_timeout. The model API may also retry a failed " +
+			"request by itself, as it's configured to, before the bot sees the failure.",
 		allowed: func(db.ChatConfig) string { return fmt.Sprintf("1 to %d", maxModelAttemptsBound) },
 		example: "2",
 		show:    func(cfg db.ChatConfig) string { return strconv.Itoa(cfg.ModelAttempts) },
@@ -325,7 +327,7 @@ func checkConfig(cfg db.ChatConfig) error {
 	// A model call with every attempt it may get, and the waits between them, has to fit in the turn,
 	// or the retries meant to carry a call over a passing failure would never get to run. The advice
 	// gives all three settings, so that it works as it stands whichever of them the command changed.
-	if call := aigateway.WorstCaseCall(cfg.ModelTimeout, cfg.ModelAttempts); call >= cfg.TurnTimeout {
+	if call := llm.WorstCaseCall(cfg.ModelTimeout, cfg.ModelAttempts); call >= cfg.TurnTimeout {
 		shown := roundUpToSecond(call)
 		advice := "Lower `model_timeout` or `model_attempts`"
 		if fits := shown.Truncate(time.Minute) + time.Minute; fits <= maxTurnTimeout {

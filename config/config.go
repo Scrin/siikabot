@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -15,15 +16,16 @@ func LoadEnv() (err error) {
 
 var (
 	// HTTPAddr is where the HTTP server listens, :8080 unless SIIKABOT_HTTP_ADDR says otherwise
-	HTTPAddr                 = ":8080"
-	HomeserverURL            = ""
-	UserID                   = ""
-	Password                 = ""
-	HookSecret               = ""
-	Admin                    = ""
-	CloudflareAccountID      = ""
-	CloudflareAPIToken       = ""
-	CloudflareAIGatewayID    = ""
+	HTTPAddr      = ":8080"
+	HomeserverURL = ""
+	UserID        = ""
+	Password      = ""
+	HookSecret    = ""
+	Admin         = ""
+	// LLMBaseURL is the base URL of the OpenAI-compatible API the chat model is called through, ending in
+	// /v1 as OpenAI's own does, without a trailing slash. LLMAPIKey is sent to it as a bearer token.
+	LLMBaseURL               = ""
+	LLMAPIKey                = ""
 	PostgresConnectionString = ""
 	PickleKey                = ""
 	ConsoleOutput            = false
@@ -45,9 +47,8 @@ func loadConfig() error {
 	Password = os.Getenv("SIIKABOT_PASSWORD")
 	HookSecret = os.Getenv("SIIKABOT_HOOK_SECRET")
 	Admin = os.Getenv("SIIKABOT_ADMIN")
-	CloudflareAccountID = os.Getenv("SIIKABOT_CLOUDFLARE_ACCOUNT_ID")
-	CloudflareAPIToken = os.Getenv("SIIKABOT_CLOUDFLARE_API_TOKEN")
-	CloudflareAIGatewayID = os.Getenv("SIIKABOT_CLOUDFLARE_AI_GATEWAY_ID")
+	LLMBaseURL = strings.TrimRight(os.Getenv("SIIKABOT_LLM_BASE_URL"), "/")
+	LLMAPIKey = os.Getenv("SIIKABOT_LLM_API_KEY")
 	PostgresConnectionString = os.Getenv("SIIKABOT_POSTGRES_CONNECTION_STRING")
 	PickleKey = os.Getenv("SIIKABOT_PICKLE_KEY")
 	ConsoleOutput = os.Getenv("SIIKABOT_CONSOLE_OUTPUT") == "true"
@@ -81,14 +82,15 @@ func loadConfig() error {
 	if Admin == "" {
 		return fmt.Errorf("SIIKABOT_ADMIN is not set")
 	}
-	if CloudflareAccountID == "" {
-		return fmt.Errorf("SIIKABOT_CLOUDFLARE_ACCOUNT_ID is not set")
+	if LLMBaseURL == "" {
+		return fmt.Errorf("SIIKABOT_LLM_BASE_URL is not set")
 	}
-	if CloudflareAPIToken == "" {
-		return fmt.Errorf("SIIKABOT_CLOUDFLARE_API_TOKEN is not set")
+	// Checked here rather than left to the first chat turn, which would fail with a confusing error
+	if err := checkHTTPURL("SIIKABOT_LLM_BASE_URL", LLMBaseURL); err != nil {
+		return err
 	}
-	if CloudflareAIGatewayID == "" {
-		return fmt.Errorf("SIIKABOT_CLOUDFLARE_AI_GATEWAY_ID is not set")
+	if LLMAPIKey == "" {
+		return fmt.Errorf("SIIKABOT_LLM_API_KEY is not set")
 	}
 	if PostgresConnectionString == "" {
 		return fmt.Errorf("SIIKABOT_POSTGRES_CONNECTION_STRING is not set")

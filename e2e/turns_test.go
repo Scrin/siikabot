@@ -194,7 +194,7 @@ func reflect(t *testing.T, admin *Dashboard, room *Room) {
 // reflection answers a pass over a room with script, and turns in it with the default answer
 func reflection(t *testing.T, e *environment, room *Room, script fakenet.Script) {
 	e.Model.Script(t, room.ID.String(), func(req fakenet.ModelRequest) fakenet.Reply {
-		if req.Metadata["kind"] == "reflection" {
+		if req.Labels["kind"] == "reflection" {
 			return script(req)
 		}
 		return fakenet.Answer(fakenet.DefaultAnswer)
@@ -240,7 +240,7 @@ func TestNoRoomMemoriesOfDirectChats(t *testing.T) {
 	dm.WaitForBot(t, alice.Ask(t, dm, "remember this"))
 	reflect(t, admin, dm)
 	for _, req := range e.Model.Requests(dm.ID.String()) {
-		if req.Metadata["kind"] == "reflection" {
+		if req.Labels["kind"] == "reflection" {
 			t.Error("a pass over a direct chat asked the model")
 		}
 	}
@@ -290,7 +290,7 @@ func TestQuietRoomsAreThoughtBackOver(t *testing.T) {
 		t.Errorf("%s memories of a direct chat are stored", stored)
 	}
 	for _, req := range e.Model.Requests(dm.ID.String()) {
-		if req.Metadata["kind"] == "reflection" {
+		if req.Labels["kind"] == "reflection" {
 			t.Error("a pass over a direct chat asked the model")
 		}
 	}

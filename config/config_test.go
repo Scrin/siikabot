@@ -15,9 +15,8 @@ var requiredVars = []string{
 	"SIIKABOT_PASSWORD",
 	"SIIKABOT_HOOK_SECRET",
 	"SIIKABOT_ADMIN",
-	"SIIKABOT_CLOUDFLARE_ACCOUNT_ID",
-	"SIIKABOT_CLOUDFLARE_API_TOKEN",
-	"SIIKABOT_CLOUDFLARE_AI_GATEWAY_ID",
+	"SIIKABOT_LLM_BASE_URL",
+	"SIIKABOT_LLM_API_KEY",
 	"SIIKABOT_POSTGRES_CONNECTION_STRING",
 	"SIIKABOT_PICKLE_KEY",
 	"SIIKABOT_TIMEZONE",
@@ -34,6 +33,7 @@ var requiredVars = []string{
 
 // urlVars are the required variables that are validated as URLs, with a valid placeholder for each
 var urlVars = map[string]string{
+	"SIIKABOT_LLM_BASE_URL":   "https://llm.example.org/v1",
 	"SIIKABOT_TEMPO_ENDPOINT": "https://tempo.example.org:443",
 	"SIIKABOT_SOURCE_URL":     "https://git.example.org/siikabot",
 	"SIIKABOT_FRONTEND_URL":   "https://siikabot.example.org/",
@@ -161,21 +161,48 @@ func TestLoadConfigRejectsEachMissingVariable(t *testing.T) {
 	}
 }
 
-// TestGatewayIDHasNoSilentDefault covers the specific mistake this validation exists to prevent.
-//
-// The gateway id used to fall back to "default" when unset. Gateways are configured individually and
-// only one carries the OpenTelemetry exporter, so that fallback meant an unset variable produced a bot
-// that worked perfectly while exporting no traces — a failure with no error attached to it.
-func TestGatewayIDHasNoSilentDefault(t *testing.T) {
-	setAllRequired(t)
-	t.Setenv("SIIKABOT_CLOUDFLARE_AI_GATEWAY_ID", "")
-
-	err := loadConfig()
-	if err == nil {
-		t.Fatal("an unset gateway id must fail startup, not fall back to a default")
+// TestLLMBaseURLMustBeAURL guards the shape of the model API's address, so a value that isn't a URL
+// fails at boot rather than in the first conversation
+func TestLLMBaseURLMustBeAURL(t *testing.T) {
+	rejected := map[string]string{
+		"no scheme":    "llm.example.org/v1",
+		"host:port":    "llm.example.org:8080",
+		"wrong scheme": "grpc://llm.example.org/v1",
+		"scheme only":  "https://",
+		"unparseable":  "https://llm.example.org:port/v1",
 	}
-	if CloudflareAIGatewayID != "" {
-		t.Errorf("no value should be substituted for an unset gateway id, got %q", CloudflareAIGatewayID)
+
+	for kind, value := range rejected {
+		t.Run(kind, func(t *testing.T) {
+			setAllRequired(t)
+			t.Setenv("SIIKABOT_LLM_BASE_URL", value)
+
+			err := loadConfig()
+			if err == nil {
+				t.Fatalf("%q was accepted as the model API's base URL", value)
+			}
+			if !strings.Contains(err.Error(), "SIIKABOT_LLM_BASE_URL") {
+				t.Errorf("error should name the variable, got: %v", err)
+			}
+		})
+	}
+}
+
+// TestLLMBaseURLLosesItsTrailingSlash verifies the base URL is kept without a trailing slash, so the
+// client can append a path to it either way it was written
+func TestLLMBaseURLLosesItsTrailingSlash(t *testing.T) {
+	for _, value := range []string{"http://aigw:8080/v1", "http://aigw:8080/v1/"} {
+		t.Run(value, func(t *testing.T) {
+			setAllRequired(t)
+			t.Setenv("SIIKABOT_LLM_BASE_URL", value)
+
+			if err := loadConfig(); err != nil {
+				t.Fatalf("%q should be a valid base URL, got: %v", value, err)
+			}
+			if LLMBaseURL != "http://aigw:8080/v1" {
+				t.Errorf("LLMBaseURL = %q, want it without the trailing slash", LLMBaseURL)
+			}
+		})
 	}
 }
 

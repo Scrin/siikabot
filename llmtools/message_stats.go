@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -49,9 +49,9 @@ const noStatsYet = "No messages have been counted in this room yet."
 //
 // It sees the stats of that one room only. The room comes from the context the chat turn sets up,
 // and the tool takes none of its own, so that no lookup reaches into another room the bot is in.
-var MessageStatsToolDefinition = aigateway.ToolDefinition{
+var MessageStatsToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name: "get_message_stats",
 		Description: "Message statistics for this room, as counted by the bot: how many text messages, words and characters people have sent here. " +
 			"Counts only, never what was said, and only for this room. Kinds: " +

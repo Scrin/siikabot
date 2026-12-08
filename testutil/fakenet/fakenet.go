@@ -1,6 +1,6 @@
 // Package fakenet is the end-to-end tests' stand-in for the network. A bot built with the e2e tag sends every
 // request it makes to the internet here (see testhooks), with the host it was for in the Host header. Requests
-// are routed by that host: the AI gateway's hosts go to the scripted model (Model), and others to whatever a
+// are routed by that host: the model API's host goes to the scripted model (Model), and others to whatever a
 // test registered. A request for a host nobody registered gets a 502 and is recorded, so a test can never reach
 // the real internet, and can check what the bot asked for.
 package fakenet
@@ -28,7 +28,7 @@ type Request struct {
 // Net is the stand-in for the network
 type Net struct {
 	server *httptest.Server
-	// Model stands in for the AI gateway
+	// Model stands in for the model API
 	Model *Model
 
 	mu       sync.Mutex
@@ -36,11 +36,10 @@ type Net struct {
 	requests []Request
 }
 
-// Start starts the stand-in, with the model on the gateway's hosts
+// Start starts the stand-in, with the model on the model API's host
 func Start() *Net {
 	n := &Net{handlers: map[string]http.Handler{}, Model: newModel()}
-	n.handlers[GatewayHost] = n.Model
-	n.handlers[CloudflareAPIHost] = n.Model
+	n.handlers[ModelHost] = n.Model
 	n.server = httptest.NewServer(n)
 	return n
 }

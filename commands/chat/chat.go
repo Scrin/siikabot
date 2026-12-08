@@ -10,9 +10,9 @@ import (
 
 	"github.com/Scrin/siikabot/tracing"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/llmtools"
 	"github.com/Scrin/siikabot/matrix"
 	"github.com/Scrin/siikabot/metrics"
@@ -41,12 +41,12 @@ const chatHistoryRetention = 7 * 24 * time.Hour // 7 days
 const chatUsageRetention = 90 * 24 * time.Hour // 90 days
 
 // toolRegistry holds all available tools
-var toolRegistry *aigateway.ToolRegistry
+var toolRegistry *llm.ToolRegistry
 
 // Init initializes the chat module
 func Init(ctx context.Context) {
 	// Initialize the tool registry
-	toolRegistry = aigateway.NewToolRegistry()
+	toolRegistry = llm.NewToolRegistry()
 
 	// Register the tool implementations from the chat package
 	toolRegistry.RegisterTool(llmtools.ElectricityPricesToolDefinition)

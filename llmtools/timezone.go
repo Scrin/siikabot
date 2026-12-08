@@ -7,14 +7,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/rs/zerolog/log"
 )
 
 // TimezoneToolDefinition returns the tool definition for the timezone tool
-var TimezoneToolDefinition = aigateway.ToolDefinition{
+var TimezoneToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name:        "get_time",
 		Description: "Get current time in a timezone or city, or convert a time between timezones. Supports IANA timezone names (e.g., Europe/Helsinki) or common city names (e.g., Tokyo, London).",
 		Parameters: json.RawMessage(`{

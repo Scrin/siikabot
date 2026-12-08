@@ -11,9 +11,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/matrix"
 	"github.com/Scrin/siikabot/metrics"
 	"github.com/Scrin/siikabot/tracing"
@@ -228,12 +228,8 @@ func HandleMention(ctx context.Context, trigger Trigger) {
 		attribute.Int("siikabot.chat.prompt_tokens_estimated", composition.total()),
 	)
 
-	// Recorded by Cloudflare as span attributes and log fields, which is the only way its side of a
-	// turn knows which room and user it belonged to
-	metadata := gatewayMetadata(roomID, sender, 1)
-
 	// Create the initial request
-	req := chatRequest(cfg, messages, tools, metadata)
+	req := chatRequest(cfg, messages, tools, requestLabels(roomID, sender, 1))
 
 	// Estimated size of the whole prompt, compared against the reported usage below so the accuracy
 	// of the heuristic driving the context window stays visible
@@ -243,7 +239,7 @@ func HandleMention(ctx context.Context, trigger Trigger) {
 	// actually governs — the rest of the prompt is fixed overhead the budget has no say over
 	metrics.RecordChatContextWindowTokens(model, composition.history)
 
-	// Send the request to the AI Gateway
+	// Send the request to the model API
 	log.Debug().Ctx(ctx).
 		Str("room_id", roomID).
 		Str("sender", sender).
@@ -253,10 +249,10 @@ func HandleMention(ctx context.Context, trigger Trigger) {
 		Int("history_image_count", prompt.historyImages).
 		Int("estimated_prompt_tokens", estimatedPromptTokens).
 		Int("context_window_tokens", composition.history).
-		Msg("Sending chat request to the AI Gateway")
+		Msg("Sending chat request to the model API")
 
 	callStart := time.Now()
-	chatResp, err := aigateway.SendChatRequest(ctx, req)
+	chatResp, err := llm.SendChatRequest(ctx, req)
 	stats.recordModelCall(chatResp, time.Since(callStart))
 	if err != nil {
 		log.Error().Ctx(ctx).Err(err).
@@ -394,14 +390,14 @@ func HandleMention(ctx context.Context, trigger Trigger) {
 // chatRequest is a request to the model of the turn's configuration, under the limits it sets: the
 // length of the answer, so a runaway generation is not billed in full, and the time and attempts
 // each call gets
-func chatRequest(cfg db.ChatConfig, messages []aigateway.Message, tools []aigateway.ToolDefinition, metadata map[string]string) aigateway.ChatRequest {
+func chatRequest(cfg db.ChatConfig, messages []llm.Message, tools []llm.ToolDefinition, labels map[string]string) llm.ChatRequest {
 	maxTokens := cfg.MaxResponseTokens
-	return aigateway.ChatRequest{
+	return llm.ChatRequest{
 		Model:     cfg.Model,
 		Messages:  messages,
 		Tools:     tools,
 		MaxTokens: &maxTokens,
-		Metadata:  metadata,
+		Labels:    labels,
 		Timeout:   cfg.ModelTimeout,
 		Attempts:  cfg.ModelAttempts,
 	}
@@ -514,7 +510,7 @@ func toolContext(ctx context.Context, trigger Trigger, room roomInfo, target mat
 
 // turnPrompt is the prompt built for a turn, with what the rest of the turn needs from building it
 type turnPrompt struct {
-	messages    []aigateway.Message
+	messages    []llm.Message
 	composition promptComposition
 	// turnImages are how many images the trigger shows the model, its own and those of the messages
 	// it refers to, and historyImages how many the replayed history shows again. imageTime is how
@@ -576,7 +572,7 @@ func buildInitialMessages(ctx context.Context, trigger Trigger, cfg db.ChatConfi
 	}
 
 	// Build messages array with system prompt, history, and current message
-	messages := []aigateway.Message{{Role: "system", Content: system}}
+	messages := []llm.Message{{Role: "system", Content: system}}
 	composition := promptComposition{system: estimateTokens(system)}
 
 	// Process history to include tool calls and tool responses, and the images its messages showed,
@@ -599,11 +595,11 @@ func buildInitialMessages(ctx context.Context, trigger Trigger, cfg db.ChatConfi
 
 	turnInfo := turnContext(now, person(userTurn.SenderName, sender),
 		memoriesFor(ctx, sender, room), relevantMembers(room, userTurn, history), notes)
-	messages = append(messages, aigateway.Message{Role: "system", Content: turnInfo})
+	messages = append(messages, llm.Message{Role: "system", Content: turnInfo})
 
 	// Add the current message, with the images it carries or refers to attached if there are any
 	turnImages := shownImages(userTurn)
-	messages = append(messages, aigateway.Message{
+	messages = append(messages, llm.Message{
 		Role:    "user",
 		Content: userContent(userTurn, cfg.ImageDetail),
 		OwnText: ownText(userTurn),
@@ -666,7 +662,7 @@ func memoriesFor(ctx context.Context, sender string, room roomInfo) []db.UserMem
 // and with the images it showed, for as long as it stays in the window. imageDetail is the configured
 // image detail, and now the time the turn is built at, which decides the tool results that have
 // expired.
-func processHistoryMessages(ctx context.Context, history []db.ChatMessage, imageDetail string, now time.Time, messages *[]aigateway.Message) {
+func processHistoryMessages(ctx context.Context, history []db.ChatMessage, imageDetail string, now time.Time, messages *[]llm.Message) {
 	for i := 0; i < len(history); {
 		historyMsg := history[i]
 
@@ -677,13 +673,13 @@ func processHistoryMessages(ctx context.Context, history []db.ChatMessage, image
 			calls, next := collectToolCalls(history, i)
 			responses, next := collectToolResponses(history, next, now)
 
-			*messages = append(*messages, aigateway.Message{
+			*messages = append(*messages, llm.Message{
 				Role:      "assistant",
 				Content:   "", // Content must be empty when there are tool calls
 				ToolCalls: calls,
 			})
 			for _, call := range calls {
-				*messages = append(*messages, aigateway.Message{
+				*messages = append(*messages, llm.Message{
 					Role:       "tool",
 					Content:    responses[call.ID],
 					ToolCallID: call.ID,
@@ -696,7 +692,7 @@ func processHistoryMessages(ctx context.Context, history []db.ChatMessage, image
 			// there is nothing to attach it to
 			i++
 		case "text":
-			msg := aigateway.Message{Role: historyMsg.Role, Content: historyMsg.Message}
+			msg := llm.Message{Role: historyMsg.Role, Content: historyMsg.Message}
 			if historyMsg.Role == "user" {
 				turn := historyMsg.UserTurn()
 				msg.Content = userContent(turn, imageDetail)
@@ -710,16 +706,16 @@ func processHistoryMessages(ctx context.Context, history []db.ChatMessage, image
 
 // collectToolCalls reads the run of consecutive tool_call rows starting at start, returning them
 // and the index of the first row that follows
-func collectToolCalls(history []db.ChatMessage, start int) ([]aigateway.ToolCall, int) {
-	var calls []aigateway.ToolCall
+func collectToolCalls(history []db.ChatMessage, start int) ([]llm.ToolCall, int) {
+	var calls []llm.ToolCall
 	i := start
 	for ; i < len(history) && history[i].MessageType == "tool_call"; i++ {
 		// Both are set on every tool row, which the chat_history_tool_row_complete constraint
 		// guarantees
-		calls = append(calls, aigateway.ToolCall{
+		calls = append(calls, llm.ToolCall{
 			ID:   *history[i].ToolCallID,
 			Type: "function",
-			Function: aigateway.ToolFunction{
+			Function: llm.ToolFunction{
 				Name:      *history[i].ToolName,
 				Arguments: history[i].Message,
 			},
@@ -821,7 +817,7 @@ func mentionsOf(ctx context.Context, trigger Trigger, room roomInfo) []db.Mentio
 // extractAssistantResponse extracts the assistant's response from the API response. A response
 // without any text is a failure, returned as the "empty_response" outcome; the outcome is empty
 // when there is an answer.
-func extractAssistantResponse(ctx context.Context, roomID, sender, model string, chatResp *aigateway.ChatResponse) (string, string) {
+func extractAssistantResponse(ctx context.Context, roomID, sender, model string, chatResp *llm.ChatResponse) (string, string) {
 	var assistantResponse string
 
 	if content, ok := chatResp.Choices[0].Message.Content.(string); ok {
@@ -831,14 +827,14 @@ func extractAssistantResponse(ctx context.Context, roomID, sender, model string,
 			Str("sender", sender).
 			Str("model", model).
 			Int("response_length", len(assistantResponse)).
-			Msg("Received string response from the AI Gateway")
+			Msg("Received string response from the model API")
 	} else if contentMap, ok := chatResp.Choices[0].Message.Content.(map[string]any); ok {
 		log.Debug().Ctx(ctx).
 			Str("room_id", roomID).
 			Str("sender", sender).
 			Str("model", model).
 			Interface("content_map", contentMap).
-			Msg("Received map response from the AI Gateway")
+			Msg("Received map response from the model API")
 
 		if text, ok := contentMap["text"].(string); ok {
 			assistantResponse = text
@@ -883,11 +879,11 @@ func processToolCalls(
 	turn db.Turn,
 	sender, model string,
 	cfg db.ChatConfig,
-	chatResp *aigateway.ChatResponse,
-	messages []aigateway.Message,
-	tools []aigateway.ToolDefinition,
+	chatResp *llm.ChatResponse,
+	messages []llm.Message,
+	tools []llm.ToolDefinition,
 	stats *turnStats,
-) (int, []aigateway.Message, *aigateway.ChatResponse, string) {
+) (int, []llm.Message, *llm.ChatResponse, string) {
 	roomID := turn.RoomID
 
 	// Keep calling tools until the model stops asking for them or the configured iteration limit
@@ -900,7 +896,7 @@ func processToolCalls(
 		iterationCount++
 
 		// Add the assistant's message with tool calls
-		messages = append(messages, aigateway.Message{
+		messages = append(messages, llm.Message{
 			Role:      "assistant",
 			Content:   "", // Content should be empty when there are tool calls
 			ToolCalls: currentResp.Choices[0].Message.ToolCalls,
@@ -926,7 +922,7 @@ func processToolCalls(
 
 		// Add each tool response as a separate message
 		for _, toolResp := range toolResponses {
-			messages = append(messages, aigateway.Message{
+			messages = append(messages, llm.Message{
 				Role:       "tool",
 				Content:    toolResp.Response,
 				ToolCallID: toolResp.ToolCallID,
@@ -934,7 +930,7 @@ func processToolCalls(
 		}
 
 		// Update the request with the new messages
-		req := chatRequest(cfg, messages, tools, gatewayMetadata(roomID, sender, iterationCount))
+		req := chatRequest(cfg, messages, tools, requestLabels(roomID, sender, iterationCount))
 
 		// Log the request for debugging
 		log.Debug().Ctx(ctx).
@@ -945,9 +941,9 @@ func processToolCalls(
 			Int("iteration", iterationCount).
 			Msg("Sending chat request for tool iteration")
 
-		// Send the next request to the AI Gateway
+		// Send the next request to the model API
 		callStart := time.Now()
-		nextResp, err := aigateway.SendChatRequest(ctx, req)
+		nextResp, err := llm.SendChatRequest(ctx, req)
 		stats.recordModelCall(nextResp, time.Since(callStart))
 		if err != nil {
 			log.Error().Ctx(ctx).Err(err).
@@ -996,7 +992,7 @@ func processToolCalls(
 			Msg("Reached maximum tool iterations, making final request that can't call tools")
 
 		// Add the last assistant message with tool calls
-		messages = append(messages, aigateway.Message{
+		messages = append(messages, llm.Message{
 			Role:      "assistant",
 			Content:   "", // Content should be empty when there are tool calls
 			ToolCalls: currentResp.Choices[0].Message.ToolCalls,
@@ -1024,7 +1020,7 @@ func processToolCalls(
 
 		// Add each tool response as a separate message
 		for _, toolResp := range toolResponses {
-			messages = append(messages, aigateway.Message{
+			messages = append(messages, llm.Message{
 				Role:       "tool",
 				Content:    toolResp.Response,
 				ToolCallID: toolResp.ToolCallID,
@@ -1032,7 +1028,7 @@ func processToolCalls(
 		}
 
 		// Final request, which tells the model the tools are spent and doesn't let it call them
-		req := toolLimitRequest(cfg, messages, tools, gatewayMetadata(roomID, sender, iterationCount))
+		req := toolLimitRequest(cfg, messages, tools, requestLabels(roomID, sender, iterationCount))
 		messages = req.Messages
 
 		// Log the final request
@@ -1043,9 +1039,9 @@ func processToolCalls(
 			Int("message_count", len(messages)).
 			Msg("Sending final request that can't call tools")
 
-		// Send the final request to the AI Gateway
+		// Send the final request to the model API
 		callStart := time.Now()
-		finalResp, err := aigateway.SendChatRequest(ctx, req)
+		finalResp, err := llm.SendChatRequest(ctx, req)
 		stats.recordModelCall(finalResp, time.Since(callStart))
 		if err != nil {
 			log.Error().Ctx(ctx).Err(err).
@@ -1086,7 +1082,7 @@ func processToolCalls(
 // the responses later leaves a window — a failed write, a cancelled context, a restart — in which
 // history holds a call with no response, which the chat API then rejects on every later request in
 // the room.
-func saveToolCallHistory(ctx context.Context, turn db.Turn, toolCalls []aigateway.ToolCall, toolResponses []aigateway.ToolResponse, tools []aigateway.ToolDefinition) {
+func saveToolCallHistory(ctx context.Context, turn db.Turn, toolCalls []llm.ToolCall, toolResponses []llm.ToolResponse, tools []llm.ToolDefinition) {
 	if len(toolCalls) == 0 {
 		return
 	}
@@ -1131,15 +1127,14 @@ func saveToolCallHistory(ctx context.Context, turn db.Turn, toolCalls []aigatewa
 }
 
 // buildDebugData creates debug data for the response
-func buildDebugData(ctx context.Context, model string, messages []aigateway.Message, iterationCount int) map[string]any {
+func buildDebugData(ctx context.Context, model string, messages []llm.Message, iterationCount int) map[string]any {
 	debugData := map[string]any{
 		"model":                model,
 		"prompt_message_count": len(messages),
 	}
 
 	// The trace id makes a reply self-describing: open its source, copy the id, and the whole turn
-	// can be pulled up in Tempo. It also finds Cloudflare's separate spans, which carry it as
-	// siikabot_trace_id, so one value reaches both halves of the picture.
+	// can be pulled up in Tempo, with the spans of a gateway that continued the trace, as aigw does.
 	if traceID := tracing.TraceID(ctx); traceID != "" {
 		debugData["trace_id"] = traceID
 	}

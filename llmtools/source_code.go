@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/config"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/sourcecode"
 	"github.com/rs/zerolog/log"
 )
@@ -45,9 +45,9 @@ const (
 )
 
 // SourceCodeToolDefinition is the tool for the bot's own source code
-var SourceCodeToolDefinition = aigateway.ToolDefinition{
+var SourceCodeToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name: "get_own_source_code",
 		Description: "Search and read your own source code: the code of this bot, from the default branch of its public " +
 			"repository. Use it when someone asks how one of your features works or where something is implemented. " +

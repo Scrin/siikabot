@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/commands/remind"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/matrix"
 	"github.com/rs/zerolog/log"
 )
@@ -22,9 +22,9 @@ import (
 // conversation in another. When it deletes one, the bot posts a notice in the room with the command
 // that sets it again, since a reminder may matter and the model may have been misled into deleting
 // it.
-var ManageRemindersToolDefinition = aigateway.ToolDefinition{
+var ManageRemindersToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name: "manage_reminders",
 		Description: "Manage the reminders of the author of the latest message in this room. " +
 			"'create' sets a reminder that mentions them when it triggers at a specified time or after a specified duration; it can't remind anyone else. " +

@@ -7,8 +7,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 )
 
 // TestTruncateForReplayLeavesSmallResultsAlone verifies a result within the cap is replayed verbatim
@@ -105,9 +105,9 @@ func TestPromptPrefixIsStableAcrossTurns(t *testing.T) {
 
 	// Assembled the way buildInitialMessages does it, for a given speaker at a given time
 	buildPrompt := func(now time.Time, author string, memories []db.UserMemory) []string {
-		messages := []aigateway.Message{{Role: "system", Content: systemPrompt("Siikabot", room, nil)}}
+		messages := []llm.Message{{Role: "system", Content: systemPrompt("Siikabot", room, nil)}}
 		processHistoryMessages(context.Background(), history, "low", now, &messages)
-		messages = append(messages, aigateway.Message{Role: "system", Content: turnContext(now, author, memories, "", nil)})
+		messages = append(messages, llm.Message{Role: "system", Content: turnContext(now, author, memories, "", nil)})
 
 		prompt := make([]string, 0, len(messages)+1)
 		for _, msg := range messages {

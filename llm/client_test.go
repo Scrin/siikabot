@@ -1,17 +1,14 @@
-package aigateway
+package llm
 
 import (
 	"encoding/json"
 	"testing"
-
-	"github.com/Scrin/siikabot/config"
 )
 
-// TestChatRequestBodyShape verifies the compat endpoint's flat OpenAI body: everything at the top
-// level, with no Cloudflare "input" wrapper around it.
+// TestChatRequestBodyShape verifies OpenAI's flat request body: everything at the top level.
 //
 // The body is produced by marshalling ChatRequest directly, so the struct tags are the whole
-// contract. A stray tag would silently send a shape the endpoint does not understand.
+// contract. A stray tag would silently send a shape the API does not understand.
 func TestChatRequestBodyShape(t *testing.T) {
 	maxTokens := 512
 	data, err := json.Marshal(ChatRequest{
@@ -25,7 +22,7 @@ func TestChatRequestBodyShape(t *testing.T) {
 			Function: FunctionSchema{Name: "get_weather", Parameters: json.RawMessage(`{"type":"object"}`)},
 		}},
 		MaxTokens: &maxTokens,
-		Metadata:  map[string]string{"room_id": "!room:example.org"},
+		Labels:    map[string]string{"room_id": "!room:example.org"},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -45,18 +42,12 @@ func TestChatRequestBodyShape(t *testing.T) {
 		}
 	}
 
-	// The old /ai/run nesting must not reappear; the compat endpoint would ignore the whole request
-	if _, ok := got["input"]; ok {
-		t.Error("the body should not be nested under input")
-	}
-
-	// Metadata travels as a header. In the body it would be an unrecognised field carrying a room
-	// id and a user id into the provider's request.
-	if _, ok := got["Metadata"]; ok {
-		t.Error("metadata should not be serialised into the request body")
-	}
-	if _, ok := got["metadata"]; ok {
-		t.Error("metadata should not be serialised into the request body")
+	// Labels are never sent. In the body they would carry a room id and a user id into the
+	// provider's request.
+	for _, key := range []string{"Labels", "labels", "metadata"} {
+		if _, ok := got[key]; ok {
+			t.Errorf("the labels should not be serialised into the request body, found %q", key)
+		}
 	}
 
 	messages, ok := got["messages"].([]any)
@@ -117,20 +108,8 @@ func TestChatRequestToolChoice(t *testing.T) {
 	}
 }
 
-// TestChatCompletionsURL verifies the inference URL targets the Unified API, which is the only
-// endpoint that honours the OTel trace headers
-func TestChatCompletionsURL(t *testing.T) {
-	config.CloudflareAccountID = "acct123"
-	config.CloudflareAIGatewayID = "siikabot"
-
-	want := "https://gateway.ai.cloudflare.com/v1/acct123/siikabot/compat/chat/completions"
-	if got := chatCompletionsURL(); got != want {
-		t.Errorf("chatCompletionsURL() = %q, want %q", got, want)
-	}
-}
-
 // TestToolCallMessageMarshalling verifies the assistant-with-tool-calls and tool-result
-// messages keep the shape the gateway accepts: an empty string content on the assistant
+// messages keep the shape the API accepts: an empty string content on the assistant
 // message, and tool_call_id on the reply.
 func TestToolCallMessageMarshalling(t *testing.T) {
 	data, err := json.Marshal([]Message{
@@ -165,7 +144,7 @@ func TestToolCallMessageMarshalling(t *testing.T) {
 }
 
 // TestChatCompletionResponseParsing verifies a successful response is read from the top level,
-// where the compat endpoint puts it, rather than out of a "result" field
+// where OpenAI's shape puts it
 func TestChatCompletionResponseParsing(t *testing.T) {
 	body := []byte(`{
 		"id": "chatcmpl-1",
@@ -262,8 +241,9 @@ func TestChatCompletionResponseToolCall(t *testing.T) {
 
 // TestProviderErrorShape verifies OpenAI's error object is recognised.
 //
-// This is the shape a provider failure arrives in, and it can come back with HTTP 200 when the
-// gateway itself succeeded. Missing it would mean returning an empty completion as a success.
+// This is the shape a failure arrives in, and it can come back with HTTP 200 when a gateway itself
+// succeeded but the provider behind it did not. Missing it would mean returning an empty completion
+// as a success.
 func TestProviderErrorShape(t *testing.T) {
 	body := []byte(`{"error":{"message":"The model does not exist","type":"invalid_request_error","code":"model_not_found"}}`)
 
@@ -275,41 +255,20 @@ func TestProviderErrorShape(t *testing.T) {
 	if !resp.failed() {
 		t.Fatal("an error object should be reported as a failure")
 	}
-	if _, message := firstError(resp.apiErrors()); message != "The model does not exist" {
+	if message := resp.errorMessage(); message != "The model does not exist" {
 		t.Errorf("unexpected message: %q", message)
 	}
 	if got := resp.errorCode(); got != "model_not_found" {
 		t.Errorf("expected the provider string code, got %q", got)
 	}
-	// Classification has to reach the same verdict from the normalised form
-	if kind := classifyResponseError(200, resp.apiErrors()); kind != ErrorKindProviderError {
+	// An error with HTTP 200 is the provider's failure, whatever its message says
+	if kind := classifyResponseError(200, resp.errorMessage()); kind != ErrorKindProviderError {
 		t.Errorf("expected provider_error, got %q", kind)
 	}
 }
 
-// TestGatewayErrorShape verifies Cloudflare's own error array is still recognised, since the
-// gateway can fail before the provider is ever reached
-func TestGatewayErrorShape(t *testing.T) {
-	body := []byte(`{"errors":[{"message":"Model not found: openai/nope","code":7003}]}`)
-
-	var resp chatCompletionResponse
-	if err := json.Unmarshal(body, &resp); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if !resp.failed() {
-		t.Fatal("an errors array should be reported as a failure")
-	}
-	if _, message := firstError(resp.apiErrors()); message != "Model not found: openai/nope" {
-		t.Errorf("unexpected message: %q", message)
-	}
-	if got := resp.errorCode(); got != "7003" {
-		t.Errorf("expected the gateway numeric code, got %q", got)
-	}
-}
-
-// TestSuccessfulResponseIsNotMistakenForAFailure guards the absent success flag: the compat
-// endpoint has none, so a response is a failure only if it says so
+// TestSuccessfulResponseIsNotMistakenForAFailure guards the absent success flag: OpenAI's shape has
+// none, so a response is a failure only if it says so
 func TestSuccessfulResponseIsNotMistakenForAFailure(t *testing.T) {
 	var resp chatCompletionResponse
 	if err := json.Unmarshal([]byte(`{"choices":[{"message":{"role":"assistant","content":"hi"}}]}`), &resp); err != nil {
@@ -320,15 +279,8 @@ func TestSuccessfulResponseIsNotMistakenForAFailure(t *testing.T) {
 	}
 }
 
-func TestFirstErrorEmpty(t *testing.T) {
-	code, message := firstError(nil)
-	if code != 0 || message != "" {
-		t.Errorf("expected a zero code and empty message, got %d %q", code, message)
-	}
-}
-
 // TestImageContentPartMarshalling verifies an image message keeps the base64 data URI in
-// image_url, which is the only form the gateway accepts.
+// image_url, which is the form OpenAI's shape takes an image in.
 func TestImageContentPartMarshalling(t *testing.T) {
 	const dataURI = "data:image/png;base64,iVBORw0KGgo="
 
@@ -385,5 +337,40 @@ func TestImageDetailOmittedWhenEmpty(t *testing.T) {
 
 	if _, ok := got.ImageURL["detail"]; ok {
 		t.Error("detail should be omitted when empty")
+	}
+}
+
+// TestCostIsReadFromUsage verifies a call's cost is read as aigw and OpenRouter report it, in the
+// currency aigw names, in US dollars when none is named as OpenRouter's are, and as unknown rather
+// than free when there is none
+func TestCostIsReadFromUsage(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		usage        string
+		wantAmount   float64
+		wantCurrency string
+		wantOK       bool
+	}{
+		{"aigw", `{"prompt_tokens":10,"cost":0.0000043,"cost_currency":"EUR"}`, 0.0000043, "EUR", true},
+		{"OpenRouter", `{"prompt_tokens":10,"cost":0.25}`, 0.25, "USD", true},
+		{"free is a known cost", `{"prompt_tokens":10,"cost":0,"cost_currency":"USD"}`, 0, "USD", true},
+		{"no cost", `{"prompt_tokens":10}`, 0, "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var usage Usage
+			if err := json.Unmarshal([]byte(tt.usage), &usage); err != nil {
+				t.Fatal(err)
+			}
+			amount, currency, ok := usage.CallCost()
+			if amount != tt.wantAmount || currency != tt.wantCurrency || ok != tt.wantOK {
+				t.Errorf("CallCost() = %v %q %v, want %v %q %v",
+					amount, currency, ok, tt.wantAmount, tt.wantCurrency, tt.wantOK)
+			}
+		})
+	}
+
+	var none *Usage
+	if _, _, ok := none.CallCost(); ok {
+		t.Error("a response without usage reported a cost")
 	}
 }

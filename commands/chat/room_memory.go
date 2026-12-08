@@ -10,9 +10,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Scrin/siikabot/aigateway"
 	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/db"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/metrics"
 	"github.com/Scrin/siikabot/testhooks"
 	"github.com/Scrin/siikabot/tracing"
@@ -99,9 +99,9 @@ var ErrReflectionBusy = errors.New("a pass over a room is already running")
 
 // reflectionTool is how a pass says what to change. It isn't registered with the chat's tools and
 // never runs: its arguments are what the pass decided.
-var reflectionTool = aigateway.ToolDefinition{
+var reflectionTool = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name: "update_room_memories",
 		Description: "Change your memories of this room: add new ones, update ones that have become more accurate, " +
 			"and delete ones that turned out wrong or no longer hold. The changes are made in order.",
@@ -464,7 +464,7 @@ func (p *pass) run(ctx context.Context) {
 	_ = step(ctx, "prompt", func(ctx context.Context, span trace.Span) error {
 		system = reflectionPrompt(room.nameOf(ctx, config.UserID), room, memories)
 		input, p.result.Shown = reflectionInput(conversations, p.cfg.ContextLowTokens)
-		estimated = estimateTokens(system) + estimateTokens(input) + estimateToolDefinitionTokens([]aigateway.ToolDefinition{reflectionTool})
+		estimated = estimateTokens(system) + estimateTokens(input) + estimateToolDefinitionTokens([]llm.ToolDefinition{reflectionTool})
 		span.SetAttributes(
 			attribute.Int("siikabot.room_memory.shown_conversation_count", p.result.Shown),
 			attribute.Int("siikabot.room_memory.cut_conversation_count", len(conversations)-p.result.Shown),
@@ -490,17 +490,18 @@ func (p *pass) run(ctx context.Context) {
 		Strs("shown_turn_event_ids", turnEventIDs(conversations[len(conversations)-p.result.Shown:])).
 		Msg("Thinking back over a room's conversations")
 
-	// The model call, traced by the gateway client with the gateway's own span below it
+	// The model call, traced by the API client, with a gateway's own spans below it when it traces
 	maxTokens := p.cfg.MaxResponseTokens
-	resp, err := aigateway.SendChatRequest(ctx, aigateway.ChatRequest{
+	resp, err := llm.SendChatRequest(ctx, llm.ChatRequest{
 		Model: p.cfg.Model,
-		Messages: []aigateway.Message{
+		Messages: []llm.Message{
 			{Role: "system", Content: system},
 			{Role: "user", Content: input},
 		},
-		Tools:     []aigateway.ToolDefinition{reflectionTool},
+		Tools:     []llm.ToolDefinition{reflectionTool},
 		MaxTokens: &maxTokens,
-		Metadata: map[string]string{
+		// For the end-to-end tests' stand-in for the model only, as a turn's are
+		Labels: map[string]string{
 			"room_id": roomID,
 			"user_id": config.UserID,
 			"kind":    db.UsageReflection,
@@ -515,6 +516,11 @@ func (p *pass) run(ctx context.Context) {
 		attribute.Int("siikabot.room_memory.completion_tokens", usage.CompletionTokens),
 		attribute.Int("siikabot.room_memory.cached_prompt_tokens", usage.CachedPromptTokens),
 	)
+	if resp != nil {
+		var cost costTotal
+		cost.add(resp.Usage)
+		p.span.SetAttributes(cost.spanAttributes("siikabot.room_memory")...)
+	}
 	if err != nil {
 		outcome := reflectionRequestFailed
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -841,7 +847,7 @@ func traceIDOf(ctx context.Context) *string {
 
 // reflectionUsage is the chat_usage record of a pass, with the tokens its model call used, if it got
 // a response
-func reflectionUsage(roomID, model string, resp *aigateway.ChatResponse) db.ChatUsage {
+func reflectionUsage(roomID, model string, resp *llm.ChatResponse) db.ChatUsage {
 	usage := db.ChatUsage{Kind: db.UsageReflection, RoomID: roomID, UserID: config.UserID, Model: model}
 	if resp != nil && resp.Usage != nil {
 		usage.PromptTokens = resp.Usage.PromptTokens
@@ -1044,7 +1050,7 @@ func acceptedChanges(decisions []changeDecision) []db.RoomMemoryChange {
 // memories, in order: a delete frees a slot for an add after it, and a memory deleted can't be updated
 // after. Returns every proposed change with whether it was accepted, or an error if the calls can't be
 // read at all. No calls at all is no change.
-func memoryChanges(calls []aigateway.ToolCall, memories []db.RoomMemory) ([]changeDecision, error) {
+func memoryChanges(calls []llm.ToolCall, memories []db.RoomMemory) ([]changeDecision, error) {
 	existing := previousTexts(memories)
 	count := len(memories)
 

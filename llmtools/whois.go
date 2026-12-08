@@ -9,16 +9,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
+	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/webfetch"
 	"github.com/likexian/whois"
 	"github.com/rs/zerolog/log"
 )
 
 // WhoisToolDefinition returns the tool definition for the whois tool
-var WhoisToolDefinition = aigateway.ToolDefinition{
+var WhoisToolDefinition = llm.ToolDefinition{
 	Type: "function",
-	Function: aigateway.FunctionSchema{
+	Function: llm.FunctionSchema{
 		Name:        "whois_lookup",
 		Description: "Look up WHOIS information for a domain name or IP address. Returns registration details, nameservers, and other public registration data.",
 		Parameters: json.RawMessage(`{

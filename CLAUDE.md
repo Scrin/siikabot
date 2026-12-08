@@ -22,7 +22,7 @@ This document provides context for working with SiikaBot using Claude Code CLI.
 - **Logging**: `rs/zerolog`
 - **HTTP**: Standard library `net/http`
 - **Monitoring**: Prometheus client
-- **LLM**: Cloudflare AI Gateway (REST API) integration
+- **LLM**: any OpenAI-compatible chat completions API, which is [aigw](https://github.com/Scrin/aigw) in production
 
 ### Frontend (React + TypeScript)
 - **Framework**: Vite
@@ -94,9 +94,8 @@ The referenced events are resolved once, in `bot/reply.go`, and handed to the ch
   - `gap.go` - After a break, such as the bot being down, reads the redactions and edits that a sync's limited timeline left out, so the chat history follows them
   - State stores for crypto, sync, and state management
 
-- **`./aigateway/`** - Cloudflare AI Gateway communication for LLM integration
-  - `aigateway.go` - HTTP client. Inference goes to the Unified API (`gateway.ai.cloudflare.com/.../compat/chat/completions`), which is the only endpoint that honours the OTel trace headers; the REST API on `api.cloudflare.com` is used for the management API only
-  - `logs.go` - Background poller that records cost/token/latency metrics from gateway logs
+- **`./llm/`** - The chat model's API, any OpenAI-compatible one
+  - `client.go` - HTTP client. Chat completions go to `SIIKABOT_LLM_BASE_URL` with the key in `SIIKABOT_LLM_API_KEY` as a bearer token. The transport sends the trace context in `traceparent`, so a gateway that traces, as aigw does, puts its spans under the bot's. A request's labels, such as its room, are never sent: only an `e2e` build hands them to the tests' stand-in. Each call's cost is read from the response's `usage.cost`, as aigw and OpenRouter report it
   - `tools.go` - Tool definition framework for function calling
 
 - **`./fmi/`** - The Finnish Meteorological Institute's open data: observations, forecasts, warnings, air quality, sea, lightning and more, used by the `get_fmi_data` LLM tool (`llmtools/fmi.go`)
@@ -134,11 +133,11 @@ The referenced events are resolved once, in `bot/reply.go`, and handed to the ch
   - `pgtest` - A PostgreSQL database of a test's own (see *Testing*)
   - `dbtest` - Points the `db` package at such a database, with the migrations run
   - `synapsetest` - A throwaway, non-federated Synapse for the end-to-end tests, with every user it registers exempt from its rate limits
-  - `fakenet` - The end-to-end tests' stand-in for the network, with a scripted model on the AI gateway's hosts
+  - `fakenet` - The end-to-end tests' stand-in for the network, with a scripted model on the model API's host
   - `leftovers` - Removes the temporary directories that test processes ending with a panic leave behind
   - `knownbug` - Skips the tests for known open bugs, unless `SIIKABOT_KNOWN_BUGS` is set
 
-- **`./testhooks/`** - Where a build with the `e2e` tag reaches into the bot: it sends the bot's outbound HTTP to the tests' stand-in for the network, lets the fetch guard reach it, turns tracing off, and has the bot look for rooms due a pass as often as `SIIKABOT_E2E_REFLECTION_INTERVAL` says when a test sets it. In every other build each hook is a pass-through, so production can't be switched into it. A client that reaches the internet wraps its transport with `testhooks.Transport`
+- **`./testhooks/`** - Where a build with the `e2e` tag reaches into the bot: it sends the bot's outbound HTTP to the tests' stand-in for the network, tells the stand-in's model what each request to it is for, lets the fetch guard reach it, turns tracing off, and has the bot look for rooms due a pass as often as `SIIKABOT_E2E_REFLECTION_INTERVAL` says when a test sets it. In every other build each hook is a pass-through, so production can't be switched into it. A client that reaches the internet wraps its transport with `testhooks.Transport`
 
 - **`./e2e/`** - The end-to-end tests (see *Testing*)
 
@@ -298,13 +297,13 @@ package llmtools
 import (
     "context"
     "encoding/json"
-    "github.com/Scrin/siikabot/aigateway"
+    "github.com/Scrin/siikabot/llm"
     "github.com/rs/zerolog/log"
 )
 
-var MyToolDefinition = aigateway.ToolDefinition{
+var MyToolDefinition = llm.ToolDefinition{
     Type: "function",
-    Function: aigateway.FunctionSchema{
+    Function: llm.FunctionSchema{
         Name:        "my_tool_name",
         Description: "What this tool does",
         Parameters: json.RawMessage(`{
@@ -600,6 +599,8 @@ docker build -t siikabot .
 All configuration is via environment variables (no config files). See `config/config.go` for required variables. A required variable that is missing or invalid stops the bot at startup, with an error naming it.
 
 `SIIKABOT_HTTP_ADDR` is where the HTTP server listens, `:8080` unless it's set.
+
+`SIIKABOT_LLM_BASE_URL` is the base URL of the OpenAI-compatible API the chat model is called through, ending in `/v1` as OpenAI's does, such as `https://aigw.example.org/v1`, and `SIIKABOT_LLM_API_KEY` is its key. With aigw, a model is named `<backend>/<model>`.
 
 `SIIKABOT_SOURCE_URL` and `SIIKABOT_FRONTEND_URL` are where the bot's source code repository and web dashboard are. The chat model gives them out as links, and reads the bot's own source code from the repository.
 

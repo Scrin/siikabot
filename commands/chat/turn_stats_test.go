@@ -4,17 +4,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Scrin/siikabot/aigateway"
+	"github.com/Scrin/siikabot/llm"
 )
 
 func TestTurnStatsAccumulatesAcrossIterations(t *testing.T) {
 	stats := &turnStats{outcome: "ok"}
 
-	resp := func(prompt, completion, cached int) *aigateway.ChatResponse {
-		return &aigateway.ChatResponse{Usage: &aigateway.Usage{
+	resp := func(prompt, completion, cached int) *llm.ChatResponse {
+		return &llm.ChatResponse{Usage: &llm.Usage{
 			PromptTokens:        prompt,
 			CompletionTokens:    completion,
-			PromptTokensDetails: &aigateway.PromptTokensDetails{CachedTokens: cached},
+			PromptTokensDetails: &llm.PromptTokensDetails{CachedTokens: cached},
 		}}
 	}
 
@@ -41,7 +41,7 @@ func TestTurnStatsToleratesMissingUsage(t *testing.T) {
 	stats := &turnStats{}
 
 	stats.recordModelCall(nil, time.Second)
-	stats.recordModelCall(&aigateway.ChatResponse{}, time.Second)
+	stats.recordModelCall(&llm.ChatResponse{}, time.Second)
 
 	if stats.promptTokens != 0 {
 		t.Errorf("expected no tokens recorded, got %d", stats.promptTokens)
@@ -51,15 +51,66 @@ func TestTurnStatsToleratesMissingUsage(t *testing.T) {
 	}
 }
 
+// costed is a response whose usage reports the cost, in the currency when one is given
+func costed(amount float64, currency string) *llm.ChatResponse {
+	return &llm.ChatResponse{Usage: &llm.Usage{PromptTokens: 10, Cost: &amount, CostCurrency: currency}}
+}
+
+// TestTurnStatsAddsUpTheCost verifies a turn's cost is the sum of its calls' costs, and is known only
+// when every call that answered reported one, in one currency: an unreported cost is unknown, and
+// costs in two currencies don't add up
+func TestTurnStatsAddsUpTheCost(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		calls        []*llm.ChatResponse
+		wantKnown    bool
+		wantAmount   float64
+		wantCurrency string
+	}{
+		{"every call priced", []*llm.ChatResponse{costed(0.25, "USD"), costed(0.5, "")}, true, 0.75, "USD"},
+		{"a failed call adds nothing", []*llm.ChatResponse{costed(0.25, "EUR"), nil}, true, 0.25, "EUR"},
+		{"free is a known cost", []*llm.ChatResponse{costed(0, "USD")}, true, 0, "USD"},
+		{"one call unpriced", []*llm.ChatResponse{costed(0.25, "USD"), {Usage: &llm.Usage{}}}, false, 0, ""},
+		{"one call without usage", []*llm.ChatResponse{costed(0.25, "USD"), {}}, false, 0, ""},
+		{"two currencies", []*llm.ChatResponse{costed(0.25, "USD"), costed(0.25, "EUR")}, false, 0, ""},
+		{"no costs reported at all", []*llm.ChatResponse{{Usage: &llm.Usage{}}}, false, 0, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stats := &turnStats{}
+			for _, call := range tt.calls {
+				stats.recordModelCall(call, time.Second)
+			}
+
+			if got := stats.cost.known(); got != tt.wantKnown {
+				t.Fatalf("known() = %v, want %v", got, tt.wantKnown)
+			}
+			attributes := stats.cost.spanAttributes("siikabot.chat")
+			if !tt.wantKnown {
+				if len(attributes) != 0 {
+					t.Errorf("an unknown cost went on the span as %v", attributes)
+				}
+				return
+			}
+			if stats.cost.amount != tt.wantAmount || stats.cost.currency != tt.wantCurrency {
+				t.Errorf("cost = %v %s, want %v %s", stats.cost.amount, stats.cost.currency, tt.wantAmount, tt.wantCurrency)
+			}
+			if len(attributes) != 2 || attributes[0].Value.AsFloat64() != tt.wantAmount ||
+				attributes[1].Value.AsString() != tt.wantCurrency {
+				t.Errorf("span attributes = %v", attributes)
+			}
+		})
+	}
+}
+
 func TestTurnStatsRecordsToolExecution(t *testing.T) {
 	stats := &turnStats{}
 
-	stats.recordToolExecution([]aigateway.ToolCall{
-		{Function: aigateway.ToolFunction{Name: "get_weather"}},
-		{Function: aigateway.ToolFunction{Name: "get_time"}},
+	stats.recordToolExecution([]llm.ToolCall{
+		{Function: llm.ToolFunction{Name: "get_weather"}},
+		{Function: llm.ToolFunction{Name: "get_time"}},
 	}, 4*time.Second)
-	stats.recordToolExecution([]aigateway.ToolCall{
-		{Function: aigateway.ToolFunction{Name: "web_search"}},
+	stats.recordToolExecution([]llm.ToolCall{
+		{Function: llm.ToolFunction{Name: "web_search"}},
 	}, time.Second)
 
 	if stats.toolDuration != 5*time.Second {
@@ -89,8 +140,8 @@ func TestEstimateToolDefinitionTokens(t *testing.T) {
 		t.Errorf("expected 0 for no tools, got %d", got)
 	}
 
-	tools := []aigateway.ToolDefinition{
-		{Function: aigateway.FunctionSchema{
+	tools := []llm.ToolDefinition{
+		{Function: llm.FunctionSchema{
 			Name:        "get_weather",
 			Description: "Get the weather for a location",
 			Parameters:  []byte(`{"type":"object","properties":{"location":{"type":"string"}}}`),
