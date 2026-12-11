@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -16,7 +17,10 @@ func LoadEnv() (err error) {
 
 var (
 	// HTTPAddr is where the HTTP server listens, :8080 unless SIIKABOT_HTTP_ADDR says otherwise
-	HTTPAddr      = ":8080"
+	HTTPAddr = ":8080"
+	// DNSResolver is the resolver the dns_lookup tool asks, as ip:port: 1.1.1.1:53 unless SIIKABOT_DNS_RESOLVER
+	// says otherwise
+	DNSResolver   = "1.1.1.1:53"
 	HomeserverURL = ""
 	UserID        = ""
 	Password      = ""
@@ -66,6 +70,11 @@ func loadConfig() error {
 	SourceURL = os.Getenv("SIIKABOT_SOURCE_URL")
 	FrontendURL = os.Getenv("SIIKABOT_FRONTEND_URL")
 	GitHubToken = os.Getenv("SIIKABOT_GITHUB_TOKEN")
+	if resolver := os.Getenv("SIIKABOT_DNS_RESOLVER"); resolver != "" {
+		DNSResolver = resolver
+	} else {
+		DNSResolver = "1.1.1.1:53"
+	}
 	HTTPAddr = os.Getenv("SIIKABOT_HTTP_ADDR")
 	if HTTPAddr == "" {
 		HTTPAddr = ":8080"
@@ -151,7 +160,24 @@ func loadConfig() error {
 	if GitHubToken == "" {
 		return fmt.Errorf("SIIKABOT_GITHUB_TOKEN is not set")
 	}
+	resolver, err := checkDNSResolver(DNSResolver)
+	if err != nil {
+		return fmt.Errorf("SIIKABOT_DNS_RESOLVER: %w", err)
+	}
+	DNSResolver = resolver
 	return nil
+}
+
+// checkDNSResolver reads a resolver's address: an IP address, with a port when it isn't 53. An address rather
+// than a name, so that looking up the resolver doesn't depend on another resolver.
+func checkDNSResolver(value string) (string, error) {
+	if addrPort, err := netip.ParseAddrPort(value); err == nil {
+		return addrPort.String(), nil
+	}
+	if addr, err := netip.ParseAddr(value); err == nil {
+		return netip.AddrPortFrom(addr, 53).String(), nil
+	}
+	return "", fmt.Errorf("%q isn't an IP address with an optional port, such as 1.1.1.1 or 1.1.1.1:53", value)
 }
 
 // checkHTTPURL checks that a variable holds an http:// or https:// URL with a host. url.Parse is

@@ -227,3 +227,27 @@ func TestConsoleOutputIsOptional(t *testing.T) {
 		t.Error(`expected "true" to enable console output`)
 	}
 }
+
+// The DNS resolver is optional, and when it's set, it's an IP address with an optional port
+func TestDNSResolver(t *testing.T) {
+	setAllRequired(t)
+	t.Setenv("SIIKABOT_DNS_RESOLVER", "")
+	if err := loadConfig(); err != nil || DNSResolver != "1.1.1.1:53" {
+		t.Errorf("without SIIKABOT_DNS_RESOLVER: %q, %v; want 1.1.1.1:53", DNSResolver, err)
+	}
+	for value, want := range map[string]string{
+		"9.9.9.9": "9.9.9.9:53", "127.0.0.1:5353": "127.0.0.1:5353", "2606:4700:4700::1111": "[2606:4700:4700::1111]:53",
+		"[2606:4700:4700::1111]:853": "[2606:4700:4700::1111]:853",
+	} {
+		t.Setenv("SIIKABOT_DNS_RESOLVER", value)
+		if err := loadConfig(); err != nil || DNSResolver != want {
+			t.Errorf("SIIKABOT_DNS_RESOLVER=%s: %q, %v; want %s", value, DNSResolver, err, want)
+		}
+	}
+	for _, value := range []string{"dns.google", "1.1.1.1:dns", "https://1.1.1.1/dns-query"} {
+		t.Setenv("SIIKABOT_DNS_RESOLVER", value)
+		if err := loadConfig(); err == nil || !strings.Contains(err.Error(), "SIIKABOT_DNS_RESOLVER") {
+			t.Errorf("SIIKABOT_DNS_RESOLVER=%s gave %v, want an error naming it", value, err)
+		}
+	}
+}

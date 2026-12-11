@@ -30,6 +30,8 @@ type Net struct {
 	server *httptest.Server
 	// Model stands in for the model API
 	Model *Model
+	// dns stands in for the DNS resolver
+	dns *dnsServer
 
 	mu       sync.Mutex
 	handlers map[string]http.Handler
@@ -38,7 +40,7 @@ type Net struct {
 
 // Start starts the stand-in, with the model on the model API's host
 func Start() *Net {
-	n := &Net{handlers: map[string]http.Handler{}, Model: newModel()}
+	n := &Net{handlers: map[string]http.Handler{}, Model: newModel(), dns: startDNS()}
 	n.handlers[ModelHost] = n.Model
 	n.server = httptest.NewServer(n)
 	return n
@@ -52,6 +54,7 @@ func (n *Net) URL() string {
 // Close stops the stand-in
 func (n *Net) Close() {
 	n.server.Close()
+	n.dns.close()
 }
 
 // Handle serves a host's requests with h until t ends

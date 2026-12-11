@@ -522,7 +522,7 @@ CI runs the Go tests with `-race`, the end-to-end tests (the browser tests among
 The end-to-end tests (`e2e/`) run the bot as it's deployed and talk to it the way people do. Each test run gets its own temporary directories and free ports, so runs never meet each other.
 - **The bot:** built with the `e2e` tag and run as a subprocess, with its configuration in the environment.
 - **Its surroundings:** a throwaway Synapse with federation off (`testutil/synapsetest`), and a throwaway PostgreSQL.
-- **The network:** a stand-in (`testutil/fakenet`). Every outbound request goes there, the model's included, which is scripted per room and records every request it gets.
+- **The network:** a stand-in (`testutil/fakenet`). Every outbound request goes there, the model's included, which is scripted per room and records every request it gets. Its DNS server is the bot's resolver (`SIIKABOT_DNS_RESOLVER`), and answers that no name exists.
 - **The people:** test users are real Matrix clients registered on that Synapse.
 
 ```bash
@@ -612,6 +612,8 @@ All configuration is via environment variables (no config files). See `config/co
 `SIIKABOT_LLM_BASE_URL` is the base URL of the OpenAI-compatible API the chat model is called through, ending in `/v1` as OpenAI's does, such as `https://aigw.example.org/v1`, and `SIIKABOT_LLM_API_KEY` is its key. With aigw, a model is named `<backend>/<model>`.
 
 `SIIKABOT_SOURCE_URL` and `SIIKABOT_FRONTEND_URL` are where the bot's source code repository and web dashboard are. The chat model gives them out as links, and reads the bot's own source code from the repository.
+
+`SIIKABOT_DNS_RESOLVER` is the resolver `dns_lookup` asks, an IP address with an optional port, `1.1.1.1:53` unless it's set.
 
 `SIIKABOT_GITHUB_TOKEN` is the token the `github` tool reads public GitHub with: a fine-grained personal access token with "Public repositories" access and no permissions. It raises GitHub's rate limit from 60 requests an hour to 5000, and lets the tool search code.
 

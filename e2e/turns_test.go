@@ -5,6 +5,7 @@ package e2e
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -421,6 +422,31 @@ func TestContextWindowMovesOn(t *testing.T) {
 	}
 }
 
+// A DNS lookup asks the resolver the bot is configured with, which in the tests is the stand-in's, never a public
+// one
+func TestDNSLookupAsksTheConfiguredResolver(t *testing.T) {
+	e := setUp(t)
+	t.Parallel()
+	alice := e.User(t, "alice")
+	room := e.Room(t, alice, nil)
+	name := strings.ToLower(marker(t, "lookup")) + ".example.com"
+
+	e.Model.Script(t, room.ID.String(), toolThenAnswer("dns_lookup", `{"domain":"`+name+`","record_type":"A"}`, "looked it up"))
+	room.WaitForBotMessage(t, alice.Ask(t, room, "look up "+name), bodyContains("looked it up"))
+	var result string
+	for _, req := range e.Model.Requests(room.ID.String()) {
+		if r, ok := req.TurnToolResults()["call-1"]; ok {
+			result = r
+		}
+	}
+	if !strings.Contains(result, "NXDOMAIN") || !strings.Contains(result, e.net.DNSAddr()) {
+		t.Errorf("the lookup gave %q, want the stand-in's NXDOMAIN", result)
+	}
+	if !slices.Contains(e.net.DNSQueries(), name+".") {
+		t.Errorf("the stand-in's DNS server wasn't asked about %s: %q", name, e.net.DNSQueries())
+	}
+}
+
 // A tool that fails gives the model the error to work with, and the turn still ends with an answer
 func TestToolFailureReachesTheModel(t *testing.T) {
 	e := setUp(t)
@@ -428,7 +454,7 @@ func TestToolFailureReachesTheModel(t *testing.T) {
 	alice := e.User(t, "alice")
 	room := e.Room(t, alice, nil)
 
-	e.Model.Script(t, room.ID.String(), toolThenAnswer("dns_lookup", `{"domain":"example.com","record_type":"SRV"}`,
+	e.Model.Script(t, room.ID.String(), toolThenAnswer("dns_lookup", `{"domain":"example.com","record_type":"BOGUS"}`,
 		"the lookup failed"))
 	room.WaitForBotMessage(t, alice.Ask(t, room, "look up example.com"), bodyContains("the lookup failed"))
 	var result string

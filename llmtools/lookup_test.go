@@ -35,13 +35,20 @@ func TestLookupsRefuseNamesTheTurnHasntSeen(t *testing.T) {
 	}
 }
 
-// The resolver the bot uses knows its own network's names, such as the other containers'
+// The resolver the bot uses may know its own network's names, such as the other containers', and its own
+// network's addresses' reverse names
 func TestDNSLookupRefusesNamesThatArentPublic(t *testing.T) {
 	for _, domain := range []string{"siikabot-postgres", "host.docker.internal", "printer.local", "router.lan",
-		"nas.home.arpa", "localhost", "10.0.0.1", "::1"} {
+		"nas.home.arpa", "localhost"} {
 		result, err := handleDNSToolCall(context.Background(), `{"domain":"`+domain+`"}`)
 		if err != nil || !strings.Contains(result, "isn't a public domain name") {
 			t.Errorf("dns_lookup(%s) = %q, %v, want it refused", domain, result, err)
+		}
+	}
+	for _, address := range []string{"10.0.0.1", "192.168.1.1", "::1", "fe80::1", "127.0.0.1", "169.254.169.254"} {
+		result, err := handleDNSToolCall(context.Background(), `{"domain":"`+address+`"}`)
+		if err != nil || !strings.Contains(result, "isn't a public address") {
+			t.Errorf("dns_lookup(%s) = %q, %v, want it refused", address, result, err)
 		}
 	}
 }
