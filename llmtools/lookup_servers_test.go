@@ -60,9 +60,11 @@ func useFakeWhois(t *testing.T, servers map[string]func(query string) string) *[
 	return &dialled
 }
 
-// A lookup goes from IANA to the registry to the registrar, as the whois client follows referrals, but never to a
-// port other than whois's
+// A domain whose registry has no RDAP is looked up in WHOIS: from IANA to the registry to the registrar, as the
+// whois client follows referrals, but never to a port other than whois's. IANA's RDAP bootstrap, which is read
+// first, lists no RDAP server for .de.
 func TestWhoisLookup(t *testing.T) {
+	useFakeInternet(t, rdapServers(t, false))
 	dialled := useFakeWhois(t, map[string]func(string) string{
 		"whois.iana.org": func(query string) string {
 			return "domain: " + strings.ToUpper(query) + "\nrefer: whois.registry.test\n"
@@ -75,8 +77,8 @@ func TestWhoisLookup(t *testing.T) {
 		},
 	})
 
-	result := call(t, handleWhoisToolCall, `{"query":"example.com"}`)
-	assertContains(t, result, "Registry says hello", "Example Holder")
+	result := call(t, handleWhoisToolCall, `{"query":"example.de"}`)
+	assertContains(t, result, "**WHOIS record of example.de** (its registry has no RDAP)", "Registry says hello", "Example Holder")
 	if i := strings.Index(result, webfetch.UntrustedLabel); i < 0 || i > strings.Index(result, "Example Holder") {
 		t.Errorf("the record isn't under the untrusted label:\n%s", result)
 	}

@@ -52,15 +52,17 @@ func useFakeInternet(t *testing.T, handlers map[string]http.HandlerFunc) *fakeIn
 	}))
 	target, _ := url.Parse(server.URL)
 
-	previous := httpClient.Transport
-	httpClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	// Both the shared client and the guarded one go to the handlers
+	previous, previousGuarded := httpClient.Transport, guardedHTTPClient.Transport
+	fake := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		req = req.Clone(req.Context())
 		req.Host = req.URL.Host
 		req.URL.Scheme, req.URL.Host = target.Scheme, target.Host
 		return http.DefaultTransport.RoundTrip(req)
 	})
+	httpClient.Transport, guardedHTTPClient.Transport = fake, fake
 	t.Cleanup(func() {
-		httpClient.Transport = previous
+		httpClient.Transport, guardedHTTPClient.Transport = previous, previousGuarded
 		server.Close()
 	})
 
@@ -74,6 +76,9 @@ func useFakeInternet(t *testing.T, handlers map[string]http.HandlerFunc) *fakeIn
 	gitHubTexts.Lock()
 	gitHubTexts.texts = map[string]gitHubText{}
 	gitHubTexts.Unlock()
+	rdapBootstraps.Lock()
+	rdapBootstraps.files = map[string]rdapBootstrapFile{}
+	rdapBootstraps.Unlock()
 	return recorded
 }
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/testhooks"
+	"github.com/Scrin/siikabot/webfetch"
 	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
@@ -30,6 +31,25 @@ const toolHTTPTimeout = 10 * time.Second
 var httpClient = &http.Client{
 	Timeout:   toolHTTPTimeout,
 	Transport: testhooks.Transport(otelhttp.NewTransport(http.DefaultTransport)),
+}
+
+// guardedHTTPClient is for requests to hosts a stranger can choose, such as a registrar's RDAP server, which a
+// registry's record names. Like web fetches, it connects only to public addresses, checked as it connects, so
+// redirects are covered too, and it ignores proxy settings, which would hide the real destination.
+var guardedHTTPClient = &http.Client{
+	Timeout: toolHTTPTimeout,
+	Transport: testhooks.Transport(otelhttp.NewTransport(&http.Transport{
+		Proxy:               nil,
+		DialContext:         webfetch.GuardedDialer(toolHTTPTimeout).DialContext,
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: toolHTTPTimeout,
+	})),
+	CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	},
 }
 
 // defaultMaxResponseBytes is the most of a response a tool reads, unless it asks for another limit
