@@ -17,9 +17,13 @@ import (
 var errAddressNotAllowed = errors.New("address not allowed")
 
 // allowedAddress reports whether the bot may connect to an address. A variable so tests can let the bot reach
-// their local servers.
+// their local servers. An end-to-end build reaches nothing but the tests' stand-in for the network, so that no
+// tool that connects for itself, as inspect_site and whois do, can reach the internet from the tests.
 var allowedAddress = func(address netip.AddrPort) bool {
-	return isPublic(address.Addr()) || testhooks.AllowAddress(address)
+	if testhooks.Enabled {
+		return testhooks.AllowAddress(address)
+	}
+	return isPublic(address.Addr())
 }
 
 // nonPublicPrefixes are the ranges isPublic refuses on top of what netip already classifies as loopback,

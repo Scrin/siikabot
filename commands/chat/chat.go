@@ -67,6 +67,7 @@ func newToolRegistry() *llm.ToolRegistry {
 	registry.RegisterTool(llmtools.CalculateToolDefinition)
 	registry.RegisterTool(llmtools.SoftwareInfoToolDefinition)
 	registry.RegisterTool(llmtools.HackerNewsToolDefinition)
+	registry.RegisterTool(llmtools.InspectSiteToolDefinition)
 	return registry
 }
 
