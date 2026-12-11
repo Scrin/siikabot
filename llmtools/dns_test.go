@@ -82,13 +82,20 @@ func useFakeDNS(t *testing.T) {
 		}
 	}
 
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp", conn.LocalAddr().String())
-	if err != nil {
-		t.Fatal(err)
+	// UDP and TCP share the port, and the port UDP gets may be taken for TCP, so a few are tried
+	var conn net.PacketConn
+	var listener net.Listener
+	for attempt := 0; listener == nil; attempt++ {
+		var err error
+		if conn, err = net.ListenPacket("udp", "127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		if listener, err = net.Listen("tcp", conn.LocalAddr().String()); err != nil {
+			_ = conn.Close()
+			if attempt == 9 {
+				t.Fatal(err)
+			}
+		}
 	}
 	udp := &dns.Server{PacketConn: conn, Handler: handler(true)}
 	tcp := &dns.Server{Listener: listener, Handler: handler(false)}
