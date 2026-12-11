@@ -40,7 +40,7 @@ var ManageRemindersToolDefinition = llm.ToolDefinition{
 				},
 				"time": {
 					"type": "string",
-					"description": "The time to set the reminder for (required for 'create'). Must be in the format 'DD.MM.YYYY-HH:MM:SS' (24 hour clock)"
+					"description": "When the reminder goes off (required for 'create'). For 'in N minutes' or 'in N hours', give a duration from now, such as 90m or 2h30m (units h, m and s, so 3 days is 72h). Otherwise give a date and time: DD.MM.YYYY-HH:MM:SS (24 hour clock) in the time zone the current time is given in, or RFC 3339 with an offset, such as 2026-12-24T18:00:00+02:00, when the person means another zone."
 				},
 				"message": {
 					"type": "string",

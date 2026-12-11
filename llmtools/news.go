@@ -75,7 +75,7 @@ type NewsHeadline struct {
 // getNewsHeadlines fetches news headlines from the Yle RSS feed
 func getNewsHeadlines(ctx context.Context) ([]NewsHeadline, error) {
 	// Yle RSS feed URL
-	feedURL := "https://feeds.yle.fi/uutiset/v1/majorHeadlines/YLE_UUTISET.rss"
+	feedURL := "https://yle.fi/rss/uutiset/paauutiset"
 
 	log.Debug().Ctx(ctx).Str("url", feedURL).Msg("Fetching news headlines")
 

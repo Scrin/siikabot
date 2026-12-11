@@ -1,0 +1,13 @@
+BEGIN;
+
+-- The chat's tools changed what they return and what they take:
+-- - get_electricity_prices gives a Finnish day's prices per 15 minutes, with and without VAT, and takes no
+--   date for today
+-- - get_time writes offsets with their minutes, and explains an unknown time zone instead of failing
+-- Stored turns hold calls and results in the old forms, so every room starts over, exactly as if !chat reset
+-- had been run everywhere. The tables that hang off chat_history go with it, since PostgreSQL won't truncate a
+-- table others reference on its own. Reminders, memories, the bot's memories of rooms, room_memory_progress
+-- and chat_usage are kept.
+TRUNCATE chat_history, chat_references, chat_images, chat_context_anchors;
+
+COMMIT;

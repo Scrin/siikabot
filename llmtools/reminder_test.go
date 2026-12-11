@@ -115,3 +115,23 @@ func TestManageRemindersNeedsTheTurnsRoomAndAuthor(t *testing.T) {
 		t.Error("listing without the turn's room and author didn't fail")
 	}
 }
+
+// The time forms the tool's description offers the model are ones the reminder parser reads, and mean what the
+// description says
+func TestReminderTimeFormsInTheDescription(t *testing.T) {
+	loc := helsinkiTime(t)
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, loc)
+	for param, want := range map[string]time.Time{
+		"90m":                       now.Add(90 * time.Minute),
+		"2h30m":                     now.Add(150 * time.Minute),
+		"72h":                       now.Add(72 * time.Hour),
+		"24.12.2026-18:00:00":       time.Date(2026, 12, 24, 18, 0, 0, 0, loc),
+		"2026-12-24T18:00:00+02:00": time.Date(2026, 12, 24, 16, 0, 0, 0, time.UTC),
+		"2026-12-24T18:00:00-05:00": time.Date(2026, 12, 24, 23, 0, 0, 0, time.UTC),
+	} {
+		got, err := remind.ParseTime(now, param)
+		if err != nil || !got.Equal(want) {
+			t.Errorf("ParseTime(%q) = %v, %v; want %v", param, got, err, want)
+		}
+	}
+}

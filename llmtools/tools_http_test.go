@@ -148,7 +148,7 @@ func TestGitHubStatus(t *testing.T) {
 
 func TestNewsHeadlines(t *testing.T) {
 	useFakeInternet(t, map[string]http.HandlerFunc{
-		"feeds.yle.fi": serve("application/rss+xml", `<?xml version="1.0"?><rss version="2.0"><channel><title>Yle Uutiset</title>
+		"yle.fi": serve("application/rss+xml", `<?xml version="1.0"?><rss version="2.0"><channel><title>Yle Uutiset</title>
 			<item><title>Ensilumi satoi Helsinkiin</title><link>https://yle.fi/a/1</link><description>Lunta tuli yöllä.</description>
 				<pubDate>Fri, 20 Nov 2026 07:00:00 +0200</pubDate><category>Kotimaa</category></item>
 			<item><title>Toinen uutinen</title><link>https://yle.fi/a/2</link><description>Kuvaus.</description>
@@ -212,23 +212,28 @@ func TestFingridAskForTheFinnishDay(t *testing.T) {
 	}
 }
 
-// nordPoolAPI serves a delivery day's prices in quarter hours, as Nord Pool now gives them
+// nordPoolAPI serves a delivery day's prices in quarter hours, in the shape of Nord Pool's answers. The CET
+// delivery day runs from midnight to midnight in Central Europe, so it has 92 or 100 quarter hours when the clocks
+// change. The i-th quarter hour's price is 10+i.5 €/MWh.
 func nordPoolAPI(t *testing.T) http.HandlerFunc {
+	cet, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		date, err := time.Parse("2006-01-02", r.URL.Query().Get("date"))
+		date, err := time.ParseInLocation("2006-01-02", r.URL.Query().Get("date"), cet)
 		if err != nil {
 			t.Errorf("Nord Pool was asked for date %q", r.URL.Query().Get("date"))
 		}
-		// The CET delivery day: from 23:00 UTC the day before
-		start := date.Add(-time.Hour)
 		var entries []string
-		for i := range 96 {
-			from := start.Add(time.Duration(i) * 15 * time.Minute)
+		end := time.Date(date.Year(), date.Month(), date.Day()+1, 0, 0, 0, 0, cet)
+		for i, from := 0, date; from.Before(end); i, from = i+1, from.Add(15*time.Minute) {
 			entries = append(entries, fmt.Sprintf(`{"deliveryStart":%q,"deliveryEnd":%q,"entryPerArea":{"FI":%d.5}}`,
-				from.Format(time.RFC3339), from.Add(15*time.Minute).Format(time.RFC3339), 10+i))
+				from.UTC().Format(time.RFC3339), from.Add(15*time.Minute).UTC().Format(time.RFC3339), 10+i))
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"deliveryDateCET":%q,"currency":"EUR","multiAreaEntries":[%s]}`, date.Format("2006-01-02"), strings.Join(entries, ","))
+		fmt.Fprintf(w, `{"deliveryDateCET":%q,"currency":"EUR","multiAreaEntries":[%s],"areaStates":[{"state":"Final","areas":["FI"]}]}`,
+			date.Format("2006-01-02"), strings.Join(entries, ","))
 	}
 }
 
@@ -236,9 +241,9 @@ func TestElectricityPrices(t *testing.T) {
 	useTimezone(t, "Europe/Helsinki")
 	useFakeInternet(t, map[string]http.HandlerFunc{"dataportal-api.nordpoolgroup.com": nordPoolAPI(t)})
 
-	// Nord Pool's €/MWh, in c/kWh
+	// Nord Pool's €/MWh, in c/kWh. The Finnish day starts with the CET day before's last hour, its dearest.
 	result := call(t, handleElectricityPricesToolCall, `{"date":"2026-11-20"}`)
-	assertContains(t, result, "1.05", "10.55", "Min: 1.05", "Max: 10.55")
+	assertContains(t, result, "Lowest: 1.05 / 1.32 at 01:00", "Highest: 10.55 / 13.24 at 00:45", "\n00:00: 10.25 / 12.86\n")
 }
 
 // The tool reads a date in the forms people write one in, and asks Nord Pool for that day
@@ -251,17 +256,17 @@ func TestElectricityPricesReadsDates(t *testing.T) {
 		prices(w, r)
 	}})
 
+	// Each day takes the CET day before it too
 	for _, date := range []string{"2026-11-21", "22.11.2026", "3.12.2026", "December 4, 2026", "Dec 5, 2026"} {
 		call(t, handleElectricityPricesToolCall, `{"date":"`+date+`"}`)
 	}
-	if got := strings.Join(asked, " "); got != "2026-11-21 2026-11-22 2026-12-03 2026-12-04 2026-12-05" {
+	if got := strings.Join(asked, " "); got != "2026-11-20 2026-11-21 2026-11-22 2026-12-02 2026-12-03 2026-12-04 2026-12-05" {
 		t.Errorf("Nord Pool was asked for %s", got)
 	}
 }
 
 // Nord Pool gives quarter-hour prices now, and the tool mustn't call them hourly (B19)
 func TestElectricityPricesAreQuarterHours(t *testing.T) {
-	knownbug.Skip(t, "B19", "electricity prices are labelled hourly but come in quarter hours")
 	useTimezone(t, "Europe/Helsinki")
 	useFakeInternet(t, map[string]http.HandlerFunc{"dataportal-api.nordpoolgroup.com": nordPoolAPI(t)})
 
@@ -275,7 +280,6 @@ func TestElectricityPricesAreQuarterHours(t *testing.T) {
 
 // A date the tool can't read is an error, not today's prices; a day not yet published says so (B19)
 func TestElectricityPricesForADateTheToolCantRead(t *testing.T) {
-	knownbug.Skip(t, "B19", "an unreadable date silently becomes today, and an unpublished day gives an opaque 204")
 	useTimezone(t, "Europe/Helsinki")
 	published := nordPoolAPI(t)
 	useFakeInternet(t, map[string]http.HandlerFunc{"dataportal-api.nordpoolgroup.com": func(w http.ResponseWriter, r *http.Request) {
@@ -343,16 +347,42 @@ func TestTimeInATimezone(t *testing.T) {
 
 	converted := call(t, handleTimezoneToolCall,
 		`{"timezone":"Asia/Tokyo","convert_time":"2026-11-20 12:00","from_timezone":"Europe/Helsinki"}`)
-	assertContains(t, converted, "19:00", "+7.0 hours")
+	assertContains(t, converted, "19:00", "Time difference: +7 h")
 
-	if _, err := handleTimezoneToolCall(context.Background(), `{"timezone":"Nowhere/Atlantis"}`); err == nil {
-		t.Error("an unknown time zone gave no error")
+	// A zone that doesn't exist is something a question can ask for, so it's explained rather than an error
+	assertContains(t, call(t, handleTimezoneToolCall, `{"timezone":"Nowhere/Atlantis"}`), "unknown timezone 'Nowhere/Atlantis'")
+	assertContains(t, call(t, handleTimezoneToolCall, `{"timezone":"UTC","convert_time":"12:00","from_timezone":"Atlantis"}`),
+		"unknown timezone 'Atlantis'")
+	if _, err := handleTimezoneToolCall(context.Background(), `{"timezone":"UTC","convert_time":"noonish"}`); err == nil {
+		t.Error("a time the tool can't read gave no error")
+	}
+}
+
+// Zones whose offsets aren't whole hours keep their minutes, in the current time and in conversions
+func TestUTCOffsetsWithMinutes(t *testing.T) {
+	for seconds, want := range map[int]string{
+		2 * 3600: "UTC+2", 0: "UTC+0", 5*3600 + 30*60: "UTC+5:30", 5*3600 + 45*60: "UTC+5:45",
+		-(3*3600 + 30*60): "UTC-3:30", 10*3600 + 30*60: "UTC+10:30", -5 * 3600: "UTC-5",
+	} {
+		if got := formatUTCOffset(seconds); got != want {
+			t.Errorf("formatUTCOffset(%d) = %q, want %q", seconds, got, want)
+		}
+	}
+	for _, test := range []struct{ arguments, want string }{
+		{`{"timezone":"Asia/Kathmandu","convert_time":"2026-12-11 12:00","from_timezone":"UTC"}`, "Time difference: +5 h 45 min"},
+		{`{"timezone":"America/St_Johns","convert_time":"2026-12-11 12:00","from_timezone":"UTC"}`, "Time difference: -3 h 30 min"},
+		{`{"timezone":"Australia/Adelaide","convert_time":"2026-12-11 12:00","from_timezone":"UTC"}`, "Time difference: +10 h 30 min"},
+		// The clocks went back in Finland at 04:00 on 25 October 2026
+		{`{"timezone":"UTC","convert_time":"2026-10-25 02:30","from_timezone":"Europe/Helsinki"}`, "Time difference: -3 h"},
+		{`{"timezone":"UTC","convert_time":"2026-10-25 05:00","from_timezone":"Europe/Helsinki"}`, "Time difference: -2 h"},
+		{`{"timezone":"UTC","convert_time":"2026-12-11 12:00","from_timezone":"UTC"}`, "Time difference: none"},
+	} {
+		assertContains(t, call(t, handleTimezoneToolCall, test.arguments), test.want)
 	}
 }
 
 // India is UTC+5:30, not UTC+6 (B21)
 func TestTimeInAZoneWithAHalfHourOffset(t *testing.T) {
-	knownbug.Skip(t, "B21", "get_time rounds non-whole UTC offsets")
 	assertContains(t, call(t, handleTimezoneToolCall, `{"timezone":"Asia/Kolkata"}`), "UTC+5:30")
 }
 

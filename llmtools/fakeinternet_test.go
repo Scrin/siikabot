@@ -69,7 +69,7 @@ func useFakeInternet(t *testing.T, handlers map[string]http.HandlerFunc) *fakeIn
 	exchangeRatesCache = nil
 	exchangeRatesCacheMutex.Unlock()
 	electricityPriceCacheMutex.Lock()
-	electricityPriceCache = map[string][]PriceEntry{}
+	electricityPriceCache = map[string]deliveryDay{}
 	electricityPriceCacheMutex.Unlock()
 	return recorded
 }

@@ -164,11 +164,11 @@ func handleTimezoneToolCall(ctx context.Context, arguments string) (string, erro
 		return "", fmt.Errorf("timezone is required")
 	}
 
-	// Resolve target timezone
+	// An unknown zone is a miss the question can cause, so the model gets an explanation rather than an error
 	targetLoc, err := resolveTimezone(args.Timezone)
 	if err != nil {
 		log.Debug().Ctx(ctx).Err(err).Str("timezone", args.Timezone).Msg("Failed to resolve target timezone")
-		return "", err
+		return err.Error(), nil
 	}
 
 	var sb strings.Builder
@@ -180,7 +180,7 @@ func handleTimezoneToolCall(ctx context.Context, arguments string) (string, erro
 			fromLoc, err = resolveTimezone(args.FromTimezone)
 			if err != nil {
 				log.Debug().Ctx(ctx).Err(err).Str("from_timezone", args.FromTimezone).Msg("Failed to resolve source timezone")
-				return "", fmt.Errorf("invalid source timezone: %w", err)
+				return "Can't convert from that zone: " + err.Error(), nil
 			}
 		}
 
@@ -200,27 +200,16 @@ func handleTimezoneToolCall(ctx context.Context, arguments string) (string, erro
 		// Show UTC offset difference
 		_, fromOffset := parsedTime.Zone()
 		_, toOffset := convertedTime.Zone()
-		diffHours := float64(toOffset-fromOffset) / 3600
-		if diffHours >= 0 {
-			sb.WriteString(fmt.Sprintf("\nTime difference: +%.1f hours\n", diffHours))
-		} else {
-			sb.WriteString(fmt.Sprintf("\nTime difference: %.1f hours\n", diffHours))
-		}
+		sb.WriteString(fmt.Sprintf("\nTime difference: %s\n", formatOffsetDifference(toOffset-fromOffset)))
 	} else {
 		// Current time mode
 		now := time.Now().In(targetLoc)
 		zoneName, offset := now.Zone()
-		offsetHours := float64(offset) / 3600
 
 		sb.WriteString(fmt.Sprintf("**Current time in %s**\n\n", targetLoc.String()))
 		sb.WriteString(fmt.Sprintf("%s\n", now.Format("Monday, 2 January 2006")))
 		sb.WriteString(fmt.Sprintf("%s\n", now.Format("15:04:05")))
-		sb.WriteString(fmt.Sprintf("\nTimezone: %s (UTC", zoneName))
-		if offsetHours >= 0 {
-			sb.WriteString(fmt.Sprintf("+%.0f)\n", offsetHours))
-		} else {
-			sb.WriteString(fmt.Sprintf("%.0f)\n", offsetHours))
-		}
+		sb.WriteString(fmt.Sprintf("\nTimezone: %s (%s)\n", zoneName, formatUTCOffset(offset)))
 
 		// Also show UTC time for reference
 		utcNow := time.Now().UTC()
@@ -231,6 +220,40 @@ func handleTimezoneToolCall(ctx context.Context, arguments string) (string, erro
 	log.Debug().Ctx(ctx).Str("timezone", args.Timezone).Int("response_length", len(result)).Msg("Timezone lookup completed")
 
 	return result, nil
+}
+
+// formatUTCOffset writes an offset from UTC in hours, with the minutes of zones such as India's: UTC+2, UTC+5:30,
+// UTC-3:30
+func formatUTCOffset(seconds int) string {
+	sign := "+"
+	if seconds < 0 {
+		sign, seconds = "-", -seconds
+	}
+	hours, minutes := seconds/3600, seconds%3600/60
+	if minutes == 0 {
+		return fmt.Sprintf("UTC%s%d", sign, hours)
+	}
+	return fmt.Sprintf("UTC%s%d:%02d", sign, hours, minutes)
+}
+
+// formatOffsetDifference writes how far ahead of one zone another is, in hours and minutes: +7 h, +5 h 30 min,
+// -3 h 30 min
+func formatOffsetDifference(seconds int) string {
+	if seconds == 0 {
+		return "none, the same time"
+	}
+	sign := "+"
+	if seconds < 0 {
+		sign, seconds = "-", -seconds
+	}
+	hours, minutes := seconds/3600, seconds%3600/60
+	switch {
+	case minutes == 0:
+		return fmt.Sprintf("%s%d h", sign, hours)
+	case hours == 0:
+		return fmt.Sprintf("%s%d min", sign, minutes)
+	}
+	return fmt.Sprintf("%s%d h %d min", sign, hours, minutes)
 }
 
 // resolveTimezone attempts to resolve a timezone string to a *time.Location
