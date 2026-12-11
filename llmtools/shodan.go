@@ -633,10 +633,10 @@ func shodanServiceLine(s shodanService) string {
 	if s.HTTP != nil {
 		fmt.Fprintf(&sb, "; HTTP %d", s.HTTP.Status)
 		if title := shodanText(s.HTTP.Title, maxShodanTitleRunes); title != "" {
-			fmt.Fprintf(&sb, " %q", title)
+			fmt.Fprintf(&sb, " \"%s\"", title)
 		}
 	} else if banner := shodanText(strings.SplitN(s.Banner, "\n", 2)[0], maxShodanBannerRunes); banner != "" {
-		fmt.Fprintf(&sb, "; banner %q", banner)
+		fmt.Fprintf(&sb, "; banner \"%s\"", banner)
 	}
 	if s.SSL != nil {
 		cert := s.SSL.Cert
