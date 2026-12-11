@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Scrin/siikabot/config"
@@ -99,11 +98,6 @@ const (
 	gitHubSearchPageSize = 10
 	// maxGitHubListed is how many releases, commits or directory entries a list shows
 	maxGitHubListed = 20
-	// gitHubTextTTL is how long a long text is kept, so its later parts are read from the same text without
-	// asking GitHub again
-	gitHubTextTTL = 5 * time.Minute
-	// maxGitHubTexts is how many long texts are kept
-	maxGitHubTexts = 20
 )
 
 // gitHubRepoName is what a repository's owner/name looks like
@@ -273,53 +267,6 @@ type gitHubUser struct {
 	Login string `json:"login"`
 }
 
-// gitHubTexts keeps the long texts read lately, so a later part of one is cut from the same text
-var gitHubTexts = struct {
-	sync.Mutex
-	texts map[string]gitHubText
-}{texts: map[string]gitHubText{}}
-
-type gitHubText struct {
-	text    string
-	expires time.Time
-}
-
-// gitHubLongText gives a part of a long text, reading the text with read unless it was read lately
-func gitHubLongText(ctx context.Context, key string, offset, partBytes int, read func() (string, error)) (string, error) {
-	now := time.Now()
-	gitHubTexts.Lock()
-	cached, found := gitHubTexts.texts[key]
-	gitHubTexts.Unlock()
-	text := cached.text
-	if !found || now.After(cached.expires) {
-		var err error
-		if text, err = read(); err != nil {
-			return "", err
-		}
-		gitHubTexts.Lock()
-		for k, t := range gitHubTexts.texts {
-			if now.After(t.expires) {
-				delete(gitHubTexts.texts, k)
-			}
-		}
-		if len(gitHubTexts.texts) >= maxGitHubTexts {
-			// The one closest to expiring goes
-			oldest := ""
-			for k, t := range gitHubTexts.texts {
-				if oldest == "" || t.expires.Before(gitHubTexts.texts[oldest].expires) {
-					oldest = k
-				}
-			}
-			delete(gitHubTexts.texts, oldest)
-		}
-		gitHubTexts.texts[key] = gitHubText{text: text, expires: now.Add(gitHubTextTTL)}
-		gitHubTexts.Unlock()
-	} else {
-		log.Debug().Ctx(ctx).Str("key", key).Msg("Using a GitHub text read lately")
-	}
-	return webfetch.UntrustedLabel + "\n\n" + webfetch.Part(text, offset, partBytes), nil
-}
-
 // gitHubRepo gives a repository's details and its latest release
 func gitHubRepo(ctx context.Context, repo string) (string, error) {
 	var r struct {
@@ -410,7 +357,7 @@ func gitHubIssue(ctx context.Context, repo string, number, offset, partBytes int
 		return "", errors.New("number is required for issue: the issue's or pull request's number")
 	}
 	key := fmt.Sprintf("issue %s#%d", repo, number)
-	return gitHubLongText(ctx, key, offset, partBytes, func() (string, error) {
+	return longText(ctx, key, offset, partBytes, func() (string, error) {
 		return readGitHubIssue(ctx, repo, number)
 	})
 }
@@ -703,7 +650,7 @@ type gitHubRelease struct {
 func gitHubReleases(ctx context.Context, repo, tag string, offset, partBytes int) (string, error) {
 	if tag = strings.TrimSpace(tag); tag != "" {
 		key := "release " + repo + "@" + tag
-		return gitHubLongText(ctx, key, offset, partBytes, func() (string, error) {
+		return longText(ctx, key, offset, partBytes, func() (string, error) {
 			var release gitHubRelease
 			if err := gitHubGet(ctx, "/repos/"+repo+"/releases/tags/"+url.PathEscape(tag), nil, "", &release); err != nil {
 				return "", err
@@ -899,7 +846,7 @@ func gitHubCommits(ctx context.Context, args gitHubArgs, partBytes int) (string,
 	repo := args.Repo
 	if sha := strings.TrimSpace(args.SHA); sha != "" {
 		key := "commit " + repo + "@" + sha
-		return gitHubLongText(ctx, key, args.Offset, partBytes, func() (string, error) {
+		return longText(ctx, key, args.Offset, partBytes, func() (string, error) {
 			return readGitHubCommit(ctx, repo, sha)
 		})
 	}
@@ -1029,7 +976,7 @@ func gitHubPRFiles(ctx context.Context, repo string, number int, path string, of
 	}
 	path = strings.Trim(strings.TrimSpace(path), "/")
 	key := fmt.Sprintf("pr_files %s#%d %s", repo, number, path)
-	return gitHubLongText(ctx, key, offset, partBytes, func() (string, error) {
+	return longText(ctx, key, offset, partBytes, func() (string, error) {
 		var files []gitHubPRFile
 		for page := 1; page <= maxGitHubFilePages; page++ {
 			var batch []gitHubPRFile
