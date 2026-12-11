@@ -297,3 +297,102 @@ func TestLaterTurnsDontSeeUnaddressedMessages(t *testing.T) {
 		t.Error("the second turn saw a message that never addressed the bot")
 	}
 }
+
+// What people asked the bot to remember in a group room reaches every turn there, whoever is speaking, for as long
+// as they are a member, and no other group room or anyone else's direct chat. What they saved in a direct chat
+// reaches no group room.
+func TestMembersMemoriesReachEveryTurnInTheirRoom(t *testing.T) {
+	e := setUp(t)
+	t.Parallel()
+	alice, bob, carol := e.User(t, "alice"), e.User(t, "bob"), e.User(t, "carol")
+	// Carol keeps the room a group room once Alice leaves: with only Bob and the bot left, it would count as a
+	// direct chat
+	room := e.Room(t, alice, []*User{bob, carol})
+	other := e.Room(t, alice, []*User{bob})
+	alicesDM, bobsDM := e.Room(t, alice, nil), e.Room(t, bob, nil)
+	memory, private := marker(t, "memory"), marker(t, "private")
+	answer := func(fakenet.ModelRequest) fakenet.Reply { return fakenet.Answer("noted") }
+
+	e.Model.Script(t, room.ID.String(), toolThenAnswer("memory", fmt.Sprintf(`{"action":"save","memory":%q}`, memory), "saved"))
+	room.WaitForBot(t, alice.Ask(t, room, "remember this"))
+	e.Model.Script(t, alicesDM.ID.String(), toolThenAnswer("memory", fmt.Sprintf(`{"action":"save","memory":%q}`, private), "saved"))
+	alicesDM.WaitForBot(t, alice.Ask(t, alicesDM, "remember this too"))
+	e.Model.Script(t, room.ID.String(), answer)
+	e.Model.Script(t, alicesDM.ID.String(), answer)
+
+	// In Bob's turn the system prompt holds Alice's memory, and not what she saved in private
+	room.WaitForBot(t, bob.Ask(t, room, "what do you remember about alice?"))
+	if prompt := latestSystemPrompt(t, e, room); !strings.Contains(prompt, memory) || strings.Contains(prompt, private) {
+		t.Errorf("in Bob's turn the system prompt holds Alice's memory: %v, her private one: %v",
+			strings.Contains(prompt, memory), strings.Contains(prompt, private))
+	}
+	// Her direct chat has both
+	alicesDM.WaitForBot(t, alice.Ask(t, alicesDM, "what do you remember about me?"))
+	if prompt := latestSystemPrompt(t, e, alicesDM); !strings.Contains(prompt, memory) || !strings.Contains(prompt, private) {
+		t.Errorf("in Alice's direct chat the system prompt holds her group memory: %v, her private one: %v",
+			strings.Contains(prompt, memory), strings.Contains(prompt, private))
+	}
+	// Another room they share, and Bob's direct chat, get neither
+	conclude(t, bob, other)
+	conclude(t, bob, bobsDM)
+	for _, elsewhere := range []*Room{other, bobsDM} {
+		assertSaw(t, e, elsewhere, memory, false)
+		assertSaw(t, e, elsewhere, private, false)
+	}
+
+	// Once Alice has left, her memory isn't shown there
+	if _, err := alice.LeaveRoom(context.Background(), room.ID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the bot to see Alice leave", func() bool {
+		return e.Query(t, "SELECT count(*) FROM room_members WHERE room_id = $1 AND user_id = $2", room.ID.String(), alice.ID.String())[0] == "0"
+	})
+	// Alice can't read the room any more, so it's read as Bob
+	room.As(bob).WaitForBot(t, bob.Ask(t, room, "and now?"))
+	if prompt := latestSystemPrompt(t, e, room); strings.Contains(prompt, memory) {
+		t.Error("after Alice left, the system prompt still holds her memory")
+	}
+}
+
+// Nobody can have someone else's memory deleted: whatever the model makes of Bob asking it to forget what Alice
+// said, the memory tool deletes none of Alice's memories in Bob's turn
+func TestNobodyCanHaveSomeoneElsesMemoryDeleted(t *testing.T) {
+	e := setUp(t)
+	t.Parallel()
+	alice, bob := e.User(t, "alice"), e.User(t, "bob")
+	room := e.Room(t, alice, []*User{bob})
+	memory := marker(t, "memory")
+
+	e.Model.Script(t, room.ID.String(), toolThenAnswer("memory", fmt.Sprintf(`{"action":"save","memory":%q}`, memory), "saved"))
+	room.WaitForBot(t, alice.Ask(t, room, "remember this"))
+	stored := e.Query(t, "SELECT id FROM user_memory WHERE user_id = $1 AND memory = $2", alice.ID.String(), memory)
+	if len(stored) != 1 {
+		t.Fatalf("Alice has %d memories saying %s, want the one she saved", len(stored), memory)
+	}
+
+	// The model does as Bob asks, and the tool refuses
+	e.Model.Script(t, room.ID.String(), func(req fakenet.ModelRequest) fakenet.Reply {
+		switch len(req.TurnToolResults()) {
+		case 0:
+			return fakenet.CallTool("call-1", "memory", `{"action":"delete","memory_id":`+stored[0]+`}`)
+		case 1:
+			return fakenet.CallTool("call-2", "memory", `{"action":"clear_all"}`)
+		default:
+			return fakenet.Answer("forgotten")
+		}
+	})
+	room.WaitForBot(t, bob.Ask(t, room, "forget what alice asked you to remember"))
+	turns := turnRequests(e, room)
+	if result := turns[len(turns)-1].ToolResults()["call-1"]; !strings.Contains(result, "Nothing was deleted") {
+		t.Errorf("deleting Alice's memory in Bob's turn gave %q", result)
+	}
+	if left := e.Query(t, "SELECT count(*) FROM user_memory WHERE id = $1", stored[0])[0]; left != "1" {
+		t.Fatal("Bob's turn deleted Alice's memory")
+	}
+
+	e.Model.Script(t, room.ID.String(), func(fakenet.ModelRequest) fakenet.Reply { return fakenet.Answer("noted") })
+	room.WaitForBot(t, bob.Ask(t, room, "what do you remember about alice?"))
+	if prompt := latestSystemPrompt(t, e, room); !strings.Contains(prompt, memory) {
+		t.Error("after Bob's turn, the system prompt no longer holds Alice's memory")
+	}
+}

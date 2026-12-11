@@ -79,10 +79,10 @@ describe('MemoriesCard', () => {
       render(<MemoriesCard />)
       expect(screen.getByText('likes tea')).toBeInTheDocument()
       expect(screen.getByText('direct chats only')).toBeInTheDocument()
-      expect(screen.queryByText('and direct chats')).not.toBeInTheDocument()
+      expect(screen.queryByText(', to anyone there, and in direct chats')).not.toBeInTheDocument()
     })
 
-    it('should name the room a group memory is used in, along with direct chats', () => {
+    it('should name the room a group memory is known in, to anyone there, along with direct chats', () => {
       mockMemories([
         {
           id: 2,
@@ -96,7 +96,7 @@ describe('MemoriesCard', () => {
       render(<MemoriesCard />)
       expect(screen.getByText('Siika HQ')).toBeInTheDocument()
       expect(screen.getByText('(!group:example.com)')).toBeInTheDocument()
-      expect(screen.getByText('and direct chats')).toBeInTheDocument()
+      expect(screen.getByText(', to anyone there, and in direct chats')).toBeInTheDocument()
       expect(screen.queryByText('direct chats only')).not.toBeInTheDocument()
     })
 
@@ -107,7 +107,7 @@ describe('MemoriesCard', () => {
 
       render(<MemoriesCard />)
       expect(screen.getByText('!unnamed:example.com')).toBeInTheDocument()
-      expect(screen.getByText('and direct chats')).toBeInTheDocument()
+      expect(screen.getByText(', to anyone there, and in direct chats')).toBeInTheDocument()
     })
 
     it('should explain how memories are scoped', () => {
@@ -115,8 +115,9 @@ describe('MemoriesCard', () => {
 
       render(<MemoriesCard />)
       expect(
-        screen.getByText(/A memory saved in a group room is used in that room and in direct chats/)
+        screen.getByText(/A memory saved in a group room is known to the bot there, whoever is talking to it/)
       ).toBeInTheDocument()
+      expect(screen.getByText(/Only you can have your memories deleted/)).toBeInTheDocument()
     })
   })
 

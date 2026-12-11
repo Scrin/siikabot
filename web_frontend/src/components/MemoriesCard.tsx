@@ -124,8 +124,9 @@ export function MemoriesCard() {
       )}
 
       <p className="text-xs text-slate-500">
-        A memory saved in a group room is used in that room and in direct chats. One saved in a
-        direct chat is only used in direct chats.
+        A memory saved in a group room is known to the bot there, whoever is talking to it, and in
+        your direct chats with it. One saved in a direct chat is only used in direct chats. Only you
+        can have your memories deleted.
       </p>
 
       {/* Memories list */}
@@ -144,21 +145,21 @@ interface MemoryItemProps {
 }
 
 /**
- * Where a memory is used: a memory saved in a group room is used there and in direct chats, one
- * saved in a direct chat only in direct chats
+ * Where a memory is known: a memory saved in a group room is known there, to anyone talking to the
+ * bot, and in direct chats, one saved in a direct chat only in direct chats
  */
 function MemoryScope({ memory }: MemoryItemProps) {
   if (memory.room_id === null) {
     return (
       <div className="text-xs text-slate-500">
-        Used in: <span className="text-slate-400">direct chats only</span>
+        Known in: <span className="text-slate-400">direct chats only</span>
       </div>
     )
   }
 
   return (
     <div className="text-xs text-slate-500">
-      Used in:{' '}
+      Known in:{' '}
       {memory.room_name ? (
         <span className="text-slate-400">
           {memory.room_name}{' '}
@@ -167,7 +168,7 @@ function MemoryScope({ memory }: MemoryItemProps) {
       ) : (
         <span className="font-mono text-slate-400">{memory.room_id}</span>
       )}
-      <span className="text-slate-400"> and direct chats</span>
+      <span className="text-slate-400">, to anyone there, and in direct chats</span>
     </div>
   )
 }

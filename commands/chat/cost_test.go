@@ -2,6 +2,8 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -95,8 +97,10 @@ func TestReplayableToolResponseExpiryBeatsTruncation(t *testing.T) {
 // requests has to sit after every element that does not. The current time used to be in the system
 // prompt's second sentence, which changed the prefix on every request. The speaker's memories used
 // to be in the system prompt as well, so a change of speaker made the whole history miss the cache.
+// The memories of everyone in the room are there now, which are the same whoever speaks.
 func TestPromptPrefixIsStableAcrossTurns(t *testing.T) {
 	room := testRoom("Siika HQ", alice, bob, botSelf)
+	memories := []db.UserMemory{{ID: 1, UserID: alice.UserID, Memory: "likes tea"}}
 	earlier := time.Date(2026, 8, 7, 11, 0, 0, 0, time.UTC)
 	history := []db.ChatMessage{
 		textMsg("user", "earlier question", earlier),
@@ -104,37 +108,122 @@ func TestPromptPrefixIsStableAcrossTurns(t *testing.T) {
 	}
 
 	// Assembled the way buildInitialMessages does it, for a given speaker at a given time
-	buildPrompt := func(now time.Time, author string, memories []db.UserMemory) []string {
-		messages := []llm.Message{{Role: "system", Content: systemPrompt("Siikabot", room, nil)}}
+	stable := 0
+	buildPrompt := func(now time.Time, question string) []string {
+		messages := []llm.Message{{Role: "system", Content: systemPrompt("Siikabot", room, nil, memories)}}
 		processHistoryMessages(context.Background(), history, "low", now, &messages)
-		messages = append(messages, llm.Message{Role: "system", Content: turnContext(now, author, memories, "", nil)})
+		stable = len(messages)
+		messages = append(messages, llm.Message{Role: "system", Content: turnContext(now, "", nil)})
 
 		prompt := make([]string, 0, len(messages)+1)
 		for _, msg := range messages {
 			content, _ := msg.Content.(string)
 			prompt = append(prompt, msg.Role+":"+content)
 		}
-		return append(prompt, "user:current question")
+		return append(prompt, "user:"+question)
 	}
 
-	first := buildPrompt(time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC),
-		"Alice (@alice:example.com)", []db.UserMemory{{ID: 1, Memory: "likes tea"}})
-	second := buildPrompt(time.Date(2026, 8, 7, 12, 30, 0, 0, time.UTC), "Bob (@bob:example.com)", nil)
+	first := buildPrompt(time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC), "Alice's question")
+	second := buildPrompt(time.Date(2026, 8, 7, 12, 30, 0, 0, time.UTC), "Bob's question")
 
 	// Everything up to and including the history must match, so it can be served from cache
-	shared := 0
-	for shared < len(first) && shared < len(second) && first[shared] == second[shared] {
-		shared++
+	if shared := sharedMessages(first, second); shared < stable {
+		t.Errorf("only %d messages of prefix are stable across speakers, expected the system prompt and history's %d to be", shared, stable)
 	}
-
-	if shared < 3 {
-		t.Errorf("only %d messages of prefix are stable across speakers, expected the system prompt and history to be", shared)
-	}
-	if strings.Contains(first[0], "current date and time") {
+	if strings.Contains(first[0], "as you answer this message") {
 		t.Error("the volatile timestamp is back in the system prompt, which breaks prefix caching")
 	}
-	if strings.Contains(first[0], "likes tea") {
-		t.Error("the speaker's memories are back in the system prompt, which breaks prefix caching when the speaker changes")
+	if !strings.Contains(first[0], "likes tea") {
+		t.Error("the memories of the people in the room aren't in the system prompt, whoever speaks")
+	}
+}
+
+// sharedMessages counts the messages at the start of two prompts that are the same
+func sharedMessages[T comparable](a, b []T) int {
+	shared := 0
+	for shared < len(a) && shared < len(b) && a[shared] == b[shared] {
+		shared++
+	}
+	return shared
+}
+
+// sentAs is each message of a request as it is sent to the model
+func sentAs(t *testing.T, messages []llm.Message) []string {
+	t.Helper()
+	sent := make([]string, len(messages))
+	for i, msg := range messages {
+		encoded, err := json.Marshal(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent[i] = string(encoded)
+	}
+	return sent
+}
+
+// lastRequestAndNext builds the last request of a turn in which Alice's question had a tool call
+// answered with result, the way buildInitialMessages and processToolCalls send it, and the first
+// request of the next turn, whose history holds that turn as it was stored
+func lastRequestAndNext(t *testing.T, result string) ([]string, []string) {
+	t.Helper()
+	ctx := context.Background()
+	system := systemPrompt("Siikabot", testRoom("Siika HQ", alice, bob, botSelf), nil, nil)
+	earlier := time.Date(2026, 8, 7, 11, 0, 0, 0, time.UTC)
+	history := []db.ChatMessage{
+		textMsg("user", "earlier question", earlier),
+		textMsg("assistant", "earlier answer", earlier.Add(time.Minute)),
+	}
+
+	question := aliceTurn("what's in the news?")
+	question.Context = turnContext(earlier.Add(time.Hour), "", nil)
+	call := llm.ToolCall{ID: "call-1", Type: "function", Function: llm.ToolFunction{Name: "get_news", Arguments: "{}"}}
+	last := []llm.Message{{Role: "system", Content: system}}
+	processHistoryMessages(ctx, history, "low", testNow, &last)
+	last = append(last,
+		llm.Message{Role: "system", Content: question.Context},
+		llm.Message{Role: "user", Content: userContent(question, "low")},
+		llm.Message{Role: "assistant", Content: "", ToolCalls: []llm.ToolCall{call}},
+		llm.Message{Role: "tool", Content: result, ToolCallID: call.ID},
+	)
+
+	stored := append(slices.Clone(history),
+		storedRow(question),
+		callMsg(call.ID, call.Function.Name, call.Function.Arguments, earlier.Add(time.Hour)),
+		responseMsg(call.ID, call.Function.Name, result, earlier.Add(time.Hour)),
+		textMsg("assistant", "Here's the news.", earlier.Add(time.Hour)),
+	)
+	next := []llm.Message{{Role: "system", Content: system}}
+	processHistoryMessages(ctx, stored, "low", testNow, &next)
+	bobs := aliceTurn("and the weather?")
+	bobs.UserID, bobs.SenderName = bob.UserID, "Bob"
+	next = append(next,
+		llm.Message{Role: "system", Content: turnContext(testNow, "", nil)},
+		llm.Message{Role: "user", Content: userContent(bobs, "low")},
+	)
+	return sentAs(t, last), sentAs(t, next)
+}
+
+// Each request of a conversation begins with the last request of the turn before it, message for
+// message, so the provider's cache can serve all of that turn: its question, the turn context it was
+// shown with, and its tool calls and results. The turn context used to be left out of the history,
+// which made each turn miss the cache from the question before it on.
+func TestEachTurnBeginsWithThePrevious(t *testing.T) {
+	last, next := lastRequestAndNext(t, "Fish prices fell.")
+
+	if shared := sharedMessages(last, next); shared != len(last) {
+		t.Errorf("the next turn's request shares %d of the previous turn's last request's %d messages; the first that differs:\n%s\n%s",
+			shared, len(last), last[min(shared, len(last)-1)], next[min(shared, len(next)-1)])
+	}
+}
+
+// A tool result too large to be replayed whole is replayed cut short, so the next turn's request stops
+// matching there. Everything before it still matches.
+func TestATurnStopsMatchingAtAResultCutShort(t *testing.T) {
+	last, next := lastRequestAndNext(t, strings.Repeat("a", maxReplayedToolResponseBytes+1))
+
+	if shared := sharedMessages(last, next); shared != len(last)-1 {
+		t.Errorf("the next turn's request shares %d of the previous turn's last request's %d messages, want all but the result cut short",
+			shared, len(last))
 	}
 }
 

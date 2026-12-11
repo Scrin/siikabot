@@ -28,6 +28,8 @@ func textMsg(role, message string, at time.Time) db.ChatMessage {
 		msg.Mentions = []db.Mention{}
 		msg.UnseenBefore = &unseen
 		msg.HasImage = &hasImage
+		shown := turnContext(at, "", nil)
+		msg.TurnContext = &shown
 	}
 	return msg
 }
@@ -76,6 +78,12 @@ func summarise(messages []llm.Message) []string {
 	return out
 }
 
+// shownAt is the turn context replayed before a user row that textMsg built at the given time, as
+// summarise shows it
+func shownAt(at time.Time) string {
+	return "system[" + turnContext(at, "", nil) + "]"
+}
+
 func equal(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -110,10 +118,12 @@ func TestHistoryPreservesChronologicalOrder(t *testing.T) {
 	processHistoryMessages(context.Background(), history, "low", testNow, &messages)
 
 	want := []string{
+		shownAt(at(0)),
 		"user[what is the weather?]",
 		"assistant[tool_calls:get_weather]",
 		"tool[call_1]",
 		"assistant[it is -7 C]",
+		shownAt(at(4)),
 		"user[and the news?]",
 		"assistant[tool_calls:get_news]",
 		"tool[call_2]",
@@ -144,6 +154,7 @@ func TestHistoryGroupsParallelToolCalls(t *testing.T) {
 	processHistoryMessages(context.Background(), history, "low", testNow, &messages)
 
 	want := []string{
+		shownAt(at(0)),
 		"user[weather and time?]",
 		"assistant[tool_calls:get_weather+get_time]",
 		"tool[call_1]",
@@ -175,6 +186,7 @@ func TestHistoryHandlesMultipleIterations(t *testing.T) {
 	processHistoryMessages(context.Background(), history, "low", testNow, &messages)
 
 	want := []string{
+		shownAt(at(0)),
 		"user[research this]",
 		"assistant[tool_calls:web_search]",
 		"tool[call_1]",
@@ -203,7 +215,7 @@ func TestHistoryDropsOrphanedToolResponse(t *testing.T) {
 	var messages []llm.Message
 	processHistoryMessages(context.Background(), history, "low", testNow, &messages)
 
-	want := []string{"assistant[it is -7 C]", "user[thanks]"}
+	want := []string{"assistant[it is -7 C]", shownAt(at(2)), "user[thanks]"}
 
 	if got := summarise(messages); !equal(got, want) {
 		t.Errorf("orphaned tool response not dropped\n got: %v\nwant: %v", got, want)
@@ -229,6 +241,7 @@ func TestHistoryReplaysStoredBatchesAsOneStep(t *testing.T) {
 	processHistoryMessages(context.Background(), history, "low", testNow, &messages)
 
 	want := []string{
+		shownAt(base),
 		"user[weather and time?]",
 		"assistant[tool_calls:get_weather+get_time]",
 		"tool[call_1]",
@@ -242,7 +255,7 @@ func TestHistoryReplaysStoredBatchesAsOneStep(t *testing.T) {
 }
 
 // TestHistoryReplaysUserTurnsWithTheirHeader verifies a user message comes back exactly as the
-// current turn showed it
+// current turn showed it: after the turn context it was shown with, and with its header
 func TestHistoryReplaysUserTurnsWithTheirHeader(t *testing.T) {
 	at := time.Date(2026, 9, 25, 14, 2, 0, 0, time.UTC)
 	row := textMsg("user", "what's the weather?", at)
@@ -250,8 +263,14 @@ func TestHistoryReplaysUserTurnsWithTheirHeader(t *testing.T) {
 	var messages []llm.Message
 	processHistoryMessages(context.Background(), []db.ChatMessage{row}, "low", testNow, &messages)
 
+	if len(messages) != 2 {
+		t.Fatalf("a user row is replayed as %d messages, want its turn context and itself", len(messages))
+	}
+	if got, _ := messages[0].Content.(string); messages[0].Role != "system" || got != *row.TurnContext {
+		t.Errorf("replayed before the user message: %s %q, want the turn context %q", messages[0].Role, got, *row.TurnContext)
+	}
 	want := renderUserTurn(row.UserTurn())
-	if got, _ := messages[0].Content.(string); got != want {
+	if got, _ := messages[1].Content.(string); messages[1].Role != "user" || got != want {
 		t.Errorf("replayed user message = %q, want %q", got, want)
 	}
 	if !strings.HasPrefix(want, "[Alice (@alice:example.com) · 2026-09-25 14:02]\n") {
@@ -275,7 +294,7 @@ func TestHistoryAppendsToExistingMessages(t *testing.T) {
 	messages := []llm.Message{{Role: "system", Content: "you are a bot"}}
 	processHistoryMessages(context.Background(), []db.ChatMessage{textMsg("user", "hello", base)}, "low", testNow, &messages)
 
-	want := []string{"system[you are a bot]", "user[hello]"}
+	want := []string{"system[you are a bot]", shownAt(base), "user[hello]"}
 
 	if got := summarise(messages); !equal(got, want) {
 		t.Errorf("existing messages not preserved\n got: %v\nwant: %v", got, want)
@@ -288,7 +307,7 @@ func storedRow(turn db.UserTurn) db.ChatMessage {
 	row := db.ChatMessage{
 		RoomID: turn.RoomID, UserID: turn.UserID, Message: turn.Message, Role: "user", MessageType: "text",
 		TurnEventID: turn.EventID, SenderName: &turn.SenderName, SentAt: &turn.SentAt, Mentions: []db.Mention{},
-		UnseenBefore: &unseen, HasImage: &hasImage, Images: turn.Images,
+		UnseenBefore: &unseen, HasImage: &hasImage, TurnContext: &turn.Context, Images: turn.Images,
 	}
 	if turn.ReplyTo != nil {
 		row.References = append(row.References, db.Reference{Relation: db.RelationReply, QuotedMessage: *turn.ReplyTo})
@@ -307,12 +326,13 @@ func TestHistoryReplaysATurnWithItsImages(t *testing.T) {
 	turn.ReplyTo = &db.QuotedMessage{EventID: "$cat", Sender: "@carol:example.com", SenderName: "Carol",
 		SentAt: renderTime, Kind: db.QuoteImage, Body: "my cat"}
 	turn.Images = []db.ChatImage{testImage("$cat"), testImage("$alice")}
+	turn.Context = turnContext(renderTime, "", nil)
 	sent := userContent(turn, "low")
 
 	var messages []llm.Message
 	processHistoryMessages(context.Background(), []db.ChatMessage{storedRow(turn)}, "low", testNow, &messages)
 
-	if len(messages) != 1 || messages[0].Role != "user" || !reflect.DeepEqual(messages[0].Content, sent) {
+	if len(messages) != 2 || messages[0].Content != turn.Context || messages[1].Role != "user" || !reflect.DeepEqual(messages[1].Content, sent) {
 		t.Errorf("replayed turn = %#v\nwant it as it was sent: %#v", messages, sent)
 	}
 	if parts, ok := sent.([]llm.ContentPart); !ok || len(parts) != 3 {
@@ -329,7 +349,7 @@ func TestHistoryReplaysAMissingImageAsNotAttached(t *testing.T) {
 	var messages []llm.Message
 	processHistoryMessages(context.Background(), []db.ChatMessage{storedRow(turn)}, "low", testNow, &messages)
 
-	if content, ok := messages[0].Content.(string); !ok || !strings.Contains(content, "]\n[with an image, not attached]\nwhat is this?") {
-		t.Errorf("replayed turn = %#v, want text saying the image isn't attached", messages[0].Content)
+	if content, ok := messages[1].Content.(string); !ok || !strings.Contains(content, "]\n[with an image, not attached]\nwhat is this?") {
+		t.Errorf("replayed turn = %#v, want text saying the image isn't attached", messages[1].Content)
 	}
 }

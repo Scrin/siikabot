@@ -59,12 +59,16 @@ func GetUserMemories(ctx context.Context, userID string) ([]UserMemory, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByName[UserMemory])
 }
 
-// GetMemoriesIn returns the 100 most recent memories for a user that are visible from view
+// GetMemoriesIn returns the 100 most recent memories for a user that are visible from view, oldest
+// first, so that a new memory changes only the end of the list
 func GetMemoriesIn(ctx context.Context, userID string, view MemoryView) ([]UserMemory, error) {
 	rows, err := pool.Query(ctx,
-		`SELECT id, user_id, memory, room_id, created_at FROM user_memory
-		WHERE user_id = $1 AND ($2 OR room_id = $3)
-		ORDER BY created_at DESC LIMIT 100`,
+		`SELECT id, user_id, memory, room_id, created_at FROM (
+			SELECT id, user_id, memory, room_id, created_at FROM user_memory
+			WHERE user_id = $1 AND ($2 OR room_id = $3)
+			ORDER BY created_at DESC, id DESC LIMIT 100
+		) AS recent
+		ORDER BY created_at, id`,
 		userID, view.IsDM, view.RoomID)
 	if err != nil {
 		log.Error().Ctx(ctx).Err(err).
@@ -72,6 +76,33 @@ func GetMemoriesIn(ctx context.Context, userID string, view MemoryView) ([]UserM
 			Str("room_id", view.RoomID).
 			Bool("is_dm", view.IsDM).
 			Msg("Failed to query user memories")
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[UserMemory])
+}
+
+// GetRoomMembersMemories returns the memories that the given users saved in a group room, the 100
+// most recent of each, by user ID and then oldest first. The order is the same every time, since the
+// memories go into a prompt prefix that has to stay byte-identical between turns to be served from the
+// cache, and a new memory changes only the end of its person's list.
+func GetRoomMembersMemories(ctx context.Context, roomID string, userIDs []string) ([]UserMemory, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := pool.Query(ctx,
+		`SELECT id, user_id, memory, room_id, created_at FROM (
+			SELECT id, user_id, memory, room_id, created_at,
+				ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY created_at DESC, id DESC) AS recency
+			FROM user_memory WHERE room_id = $1 AND user_id = ANY($2)
+		) AS recent
+		WHERE recency <= 100
+		ORDER BY user_id, created_at, id`,
+		roomID, userIDs)
+	if err != nil {
+		log.Error().Ctx(ctx).Err(err).
+			Str("room_id", roomID).
+			Int("user_count", len(userIDs)).
+			Msg("Failed to query the memories of a room's members")
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByName[UserMemory])

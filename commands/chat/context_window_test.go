@@ -18,12 +18,14 @@ func sizedText(tokens int) string {
 }
 
 // userRow builds a turn-boundary row of approximately the given token size. The size is that of the
-// rendered message, header included, since that is what the budget measures.
+// rendered message, header included, and of the turn context replayed before it, since that is what
+// the budget measures.
 func userRow(id int64, tokens int) db.ChatMessage {
 	row := textMsg("user", "", time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC))
 	row.ID = id
 	header := len(replayText(row, testNow))
-	row.Message = strings.Repeat("x", max(0, (tokens-messageTokenOverhead)*4-header))
+	shown := estimateTokens(*row.TurnContext)
+	row.Message = strings.Repeat("x", max(0, (tokens-messageTokenOverhead-shown)*4-header))
 	return row
 }
 
@@ -329,6 +331,20 @@ func TestEstimateHistoryTokensCountsImages(t *testing.T) {
 
 	if got, least := estimateHistoryTokens([]db.ChatMessage{withImage}, testNow), estimateHistoryTokens([]db.ChatMessage{plain}, testNow)+estimateImageTokens(1536, 1152); got < least {
 		t.Errorf("a message with an image is estimated at %d tokens, want at least %d", got, least)
+	}
+}
+
+// The turn context replayed before a user message is part of what the window holds, so the budget
+// counts it
+func TestEstimateHistoryTokensCountsTheTurnContext(t *testing.T) {
+	row := textMsg("user", "hello", testNow)
+	note := strings.Repeat("a long note about the message ", 50)
+	withNote := row
+	withNote.TurnContext = &note
+
+	got := estimateHistoryTokens([]db.ChatMessage{withNote}, testNow) - estimateHistoryTokens([]db.ChatMessage{row}, testNow)
+	if want := estimateTokens(note) - estimateTokens(*row.TurnContext); got != want {
+		t.Errorf("a longer turn context adds %d tokens to the estimate, want %d", got, want)
 	}
 }
 

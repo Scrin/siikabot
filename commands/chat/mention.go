@@ -195,7 +195,7 @@ func HandleMention(ctx context.Context, trigger Trigger) {
 	prompt := buildInitialMessages(buildCtx, trigger, cfg)
 	messages, composition := prompt.messages, prompt.composition
 	stats.turnImages, stats.historyImages, stats.imageDuration = prompt.turnImages, prompt.historyImages, prompt.imageTime
-	stats.roomMemories = prompt.roomMemories
+	stats.roomMemories, stats.userMemories = prompt.roomMemories, prompt.userMemories
 	buildSpan.SetAttributes(
 		attribute.Int("siikabot.chat.message_count", len(messages)),
 		attribute.Int("siikabot.chat.history_tokens", composition.history),
@@ -209,6 +209,7 @@ func HandleMention(ctx context.Context, trigger Trigger) {
 		attribute.Bool("siikabot.chat.thread_seeded", prompt.threadSeeded),
 		attribute.Int("siikabot.chat.unseen_before", trigger.UnseenBefore),
 		attribute.Int("siikabot.chat.room_memory_count", prompt.roomMemories),
+		attribute.Int("siikabot.chat.user_memory_count", prompt.userMemories),
 	)
 	buildSpan.End()
 
@@ -521,8 +522,10 @@ type turnPrompt struct {
 	// userTurn is the trigger as it is stored, once the turn gets that far
 	userTurn db.UserTurn
 	room     roomInfo
-	// roomMemories is how many of the bot's memories of the room the system prompt holds
+	// roomMemories is how many of the bot's memories of the room the system prompt holds, and
+	// userMemories how many of the memories of the people in it
 	roomMemories int
+	userMemories int
 	// threadSeeded says the history begins with the turn the trigger's thread was started from
 	threadSeeded bool
 }
@@ -539,7 +542,8 @@ func buildInitialMessages(ctx context.Context, trigger Trigger, cfg db.ChatConfi
 	// prefix every second and made caching impossible. The system prompt now depends only on the
 	// room, and everything that changes from turn to turn goes in the turn context after the history.
 	roomMemories := roomMemoriesFor(ctx, room)
-	system := systemPrompt(room.nameOf(ctx, config.UserID), room, roomMemories)
+	memberMemories := memberMemoriesFor(ctx, room)
+	system := systemPrompt(room.nameOf(ctx, config.UserID), room, roomMemories, memberMemories)
 
 	// The time the turn is built at. The window is measured as it is replayed, so the two have to
 	// agree on which tool results have expired, and both take the time from here.
@@ -593,9 +597,10 @@ func buildInitialMessages(ctx context.Context, trigger Trigger, cfg db.ChatConfi
 		notes = append(notes, noReplyNote)
 	}
 
-	turnInfo := turnContext(now, person(userTurn.SenderName, sender),
-		memoriesFor(ctx, sender, room), relevantMembers(room, userTurn, history), notes)
-	messages = append(messages, llm.Message{Role: "system", Content: turnInfo})
+	// The turn context is stored with the message, and replayed before it in later turns as it is
+	// shown now
+	userTurn.Context = turnContext(now, relevantMembers(room, userTurn, history), notes)
+	messages = append(messages, llm.Message{Role: "system", Content: userTurn.Context})
 
 	// Add the current message, with the images it carries or refers to attached if there are any
 	turnImages := shownImages(userTurn)
@@ -618,6 +623,7 @@ func buildInitialMessages(ctx context.Context, trigger Trigger, cfg db.ChatConfi
 		composition:   composition,
 		turnImages:    len(turnImages),
 		roomMemories:  len(roomMemories),
+		userMemories:  len(memberMemories),
 		historyImages: historyImageCount,
 		imageTime:     refs.imageTime,
 		userTurn:      userTurn,
@@ -640,10 +646,29 @@ func roomMemoriesFor(ctx context.Context, room roomInfo) []db.RoomMemory {
 	return memories
 }
 
-// memoriesFor returns the memories of whoever is speaking that this room gets to see: all of them
-// in a DM, only the ones saved here in a group room
-func memoriesFor(ctx context.Context, sender string, room roomInfo) []db.UserMemory {
-	memories, err := db.GetMemoriesIn(ctx, sender, room.memoryView())
+// memberMemoriesFor returns what the people in the room a turn happens in asked the bot to remember
+// about themselves, whoever is speaking: in a group room, the memories each of its members saved in it,
+// and in a direct chat all of the other person's, wherever they saved them. A room that couldn't be
+// looked up has no members to ask for, and the turn goes ahead without them.
+func memberMemoriesFor(ctx context.Context, room roomInfo) []db.UserMemory {
+	if !room.known {
+		return nil
+	}
+
+	var memories []db.UserMemory
+	var err error
+	if room.isDM() {
+		other, _ := room.otherMember()
+		memories, err = db.GetMemoriesIn(ctx, other.UserID, room.memoryView())
+	} else {
+		people := make([]string, 0, len(room.Members))
+		for _, member := range room.Members {
+			if member.UserID != config.UserID {
+				people = append(people, member.UserID)
+			}
+		}
+		memories, err = db.GetRoomMembersMemories(ctx, room.id, people)
+	}
 	if err != nil {
 		// Already logged. Continue without memories.
 		return nil
@@ -658,10 +683,11 @@ func memoriesFor(ctx context.Context, sender string, room roomInfo) []db.UserMem
 // where it actually happened. Interleaving matters — replaying text and tool calls in separate
 // groups presents the model with a conversation that never took place.
 //
-// A user message is replayed exactly as it was sent when it was the current turn: with its header,
-// and with the images it showed, for as long as it stays in the window. imageDetail is the configured
-// image detail, and now the time the turn is built at, which decides the tool results that have
-// expired.
+// A user message is replayed exactly as it was sent when it was the current turn: after the turn
+// context it was shown with, with its header, and with the images it showed, for as long as it stays in
+// the window. The request of a turn then begins with the last request of the turn before it, unless
+// something in between changed. imageDetail is the configured image detail, and now the time the turn
+// is built at, which decides the tool results that have expired.
 func processHistoryMessages(ctx context.Context, history []db.ChatMessage, imageDetail string, now time.Time, messages *[]llm.Message) {
 	for i := 0; i < len(history); {
 		historyMsg := history[i]
@@ -695,6 +721,7 @@ func processHistoryMessages(ctx context.Context, history []db.ChatMessage, image
 			msg := llm.Message{Role: historyMsg.Role, Content: historyMsg.Message}
 			if historyMsg.Role == "user" {
 				turn := historyMsg.UserTurn()
+				*messages = append(*messages, llm.Message{Role: "system", Content: turn.Context})
 				msg.Content = userContent(turn, imageDetail)
 				msg.OwnText = ownText(turn)
 			}

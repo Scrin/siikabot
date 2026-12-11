@@ -35,6 +35,8 @@ type ChatMessage struct {
 	Mentions     []Mention  `db:"mentions"`
 	UnseenBefore *int       `db:"unseen_before"`
 	HasImage     *bool      `db:"has_image"`
+	// TurnContext is the turn context the message was shown with, replayed before it
+	TurnContext *string `db:"turn_context"`
 	// References are the messages a user row refers to, read from chat_references along with it
 	References []Reference `db:"-"`
 	// Images are the images a user row showed the model, read from chat_images along with it but
@@ -86,6 +88,10 @@ type UserTurn struct {
 	UnseenBefore int
 	// HasImage says the message was an image, with Message as its caption
 	HasImage bool
+	// Context is the turn context the message was shown with: the system message that comes right
+	// before it, with the time it was answered and what else applied to it alone. It is replayed with
+	// the message, as it was shown, so each request of a conversation begins with the previous one.
+	Context string
 	// ReplyTo is the message this one replies to, or the root of the thread it starts; nil if none
 	ReplyTo *QuotedMessage
 	// Links are the messages in the room this one links to, in the order it links to them
@@ -171,6 +177,7 @@ func (m ChatMessage) UserTurn() UserTurn {
 		Mentions:     m.Mentions,
 		UnseenBefore: *m.UnseenBefore,
 		HasImage:     *m.HasImage,
+		Context:      *m.TurnContext,
 		Images:       m.Images,
 	}
 	for _, reference := range m.References {
@@ -220,6 +227,7 @@ func SaveUserTurn(ctx context.Context, turn UserTurn) error {
 		Mentions:     mentions,
 		UnseenBefore: &turn.UnseenBefore,
 		HasImage:     &turn.HasImage,
+		TurnContext:  &turn.Context,
 	}
 
 	tx, err := pool.Begin(ctx)
@@ -425,12 +433,12 @@ func insertChatMessage(ctx context.Context, executor chatMessageExecutor, row Ch
 	err := executor.QueryRow(ctx,
 		`INSERT INTO chat_history (room_id, user_id, message, role, message_type, tool_call_id, tool_name,
 			expiry, turn_event_id, thread_root_id, sender_name, sent_at, mentions, unseen_before, has_image,
-			answer_event_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+			turn_context, answer_event_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		RETURNING id`,
 		row.RoomID, row.UserID, row.Message, row.Role, row.MessageType, row.ToolCallID, row.ToolName,
 		row.Expiry, row.TurnEventID, row.ThreadRootID, row.SenderName, row.SentAt, mentions, row.UnseenBefore,
-		row.HasImage, row.AnswerEventID).Scan(&id)
+		row.HasImage, row.TurnContext, row.AnswerEventID).Scan(&id)
 	if err != nil {
 		log.Error().Ctx(ctx).Err(err).
 			Str("room_id", row.RoomID).
@@ -470,7 +478,7 @@ func GetChatHistory(ctx context.Context, timeline Timeline, seedTurnEventID stri
 	rows, err := pool.Query(ctx,
 		`SELECT id, room_id, user_id, message, role, timestamp, message_type, tool_call_id, tool_name, expiry,
 			turn_event_id, thread_root_id, sender_name, sent_at, mentions, unseen_before, has_image,
-			answer_event_id
+			turn_context, answer_event_id
 		FROM chat_history
 		WHERE room_id = $1 AND (thread_root_id IS NOT DISTINCT FROM $2
 			OR (thread_root_id IS NULL AND turn_event_id = $3))

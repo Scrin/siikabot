@@ -68,11 +68,13 @@ func estimateHistoryTokens(history []db.ChatMessage, now time.Time) int {
 }
 
 // estimateRowTokens approximates the token cost of replaying a history row at the time now: its text,
-// and for a user message the images it shows, which stay in the window for as long as the message does
+// and for a user message the turn context replayed before it and the images it shows, which stay in
+// the window for as long as the message does
 func estimateRowTokens(msg db.ChatMessage, now time.Time) int {
 	tokens := estimateTokens(replayText(msg, now))
 	if msg.Role == "user" {
-		tokens += estimateImagesTokens(shownImages(msg.UserTurn()))
+		turn := msg.UserTurn()
+		tokens += estimateTokens(turn.Context) + estimateImagesTokens(shownImages(turn))
 	}
 	return tokens
 }

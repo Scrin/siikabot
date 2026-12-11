@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -130,6 +131,64 @@ func TestMemoryViews(t *testing.T) {
 	}
 	if bobs, _ := GetUserMemories(ctx, bob); len(bobs) != 1 {
 		t.Error("clearing Alice's memories touched Bob's")
+	}
+}
+
+// A room's turns get what its members saved in it, by person and oldest first, and only the 100 most
+// recent of each person's
+func TestGetRoomMembersMemories(t *testing.T) {
+	useTestDatabase(t)
+	ctx := context.Background()
+	carol := "@carol:example.com"
+	inA, inB, dm := MemoryView{RoomID: roomA}, MemoryView{RoomID: roomB}, MemoryView{RoomID: "!dm:example.com", IsDM: true}
+	for _, saved := range []struct {
+		userID, memory string
+		view           MemoryView
+	}{
+		{bob, "bob's", inA},
+		{alice, "alice's first", inA},
+		{alice, "alice's in B", inB},
+		{alice, "alice's private", dm},
+		{carol, "carol's", inA},
+		{alice, "alice's second", inA},
+	} {
+		if err := SaveMemory(ctx, saved.userID, saved.memory, saved.view); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	texts := func(memories []UserMemory) []string {
+		var texts []string
+		for _, m := range memories {
+			texts = append(texts, m.UserID+": "+m.Memory)
+		}
+		return texts
+	}
+	got, err := GetRoomMembersMemories(ctx, roomA, []string{bob, alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{alice + ": alice's first", alice + ": alice's second", bob + ": bob's"}
+	if fmt.Sprint(texts(got)) != fmt.Sprint(want) {
+		t.Errorf("room A's members' memories are %q, want %q", texts(got), want)
+	}
+	if none, err := GetRoomMembersMemories(ctx, roomA, nil); err != nil || len(none) != 0 {
+		t.Errorf("a room without members has memories %q, %v", texts(none), err)
+	}
+
+	// The oldest of a person's memories beyond 100 are left out
+	for i := range 101 {
+		if err := SaveMemory(ctx, bob, fmt.Sprintf("bob's %03d", i), inB); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err = GetRoomMembersMemories(ctx, roomB, []string{bob})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 100 || got[0].Memory != "bob's 001" || got[99].Memory != "bob's 100" {
+		t.Errorf("room B has %d of Bob's memories, from %q to %q, want his 100 most recent, oldest first",
+			len(got), got[0].Memory, got[len(got)-1].Memory)
 	}
 }
 

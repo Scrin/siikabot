@@ -24,6 +24,27 @@ func toolThenAnswer(tool, arguments, answer string) fakenet.Script {
 	}
 }
 
+// turnRequests are the requests a room's chat turns made to the model, without those of passes over the room
+func turnRequests(e *environment, room *Room) []fakenet.ModelRequest {
+	var turns []fakenet.ModelRequest
+	for _, req := range e.Model.Requests(room.ID.String()) {
+		if req.Labels["kind"] != "reflection" {
+			turns = append(turns, req)
+		}
+	}
+	return turns
+}
+
+// latestSystemPrompt is the system prompt of the latest request a room's chat turns made to the model
+func latestSystemPrompt(t *testing.T, e *environment, room *Room) string {
+	t.Helper()
+	turns := turnRequests(e, room)
+	if len(turns) == 0 || len(turns[len(turns)-1].Messages) == 0 {
+		t.Fatal("the room's turns made no requests to the model")
+	}
+	return turns[len(turns)-1].Messages[0].Text()
+}
+
 // changeSettings has the admin change chat settings for the rest of a test, and puts them back after it. The
 // settings are global, so a test that changes them doesn't run in parallel.
 func (e *environment) changeSettings(t *testing.T, changes ...string) {
@@ -60,6 +81,50 @@ func TestToolRoundTrip(t *testing.T) {
 	if rows := e.Query(t, "SELECT count(*) FROM chat_history WHERE room_id = $1 AND message_type IN ('tool_call', 'tool_response')",
 		room.ID.String()); rows[0] != "2" {
 		t.Errorf("%s tool rows are stored, want the call and its result", rows[0])
+	}
+}
+
+// Each turn's first request begins with the last request of the turn before it, message for message, whoever
+// speaks: the question with its header, the turn context it was shown with, and the tool calls and results. The
+// provider's cache can then serve all of the earlier turn, and only the answer and what follows it are new.
+func TestEachTurnBeginsWithThePrevious(t *testing.T) {
+	e := setUp(t)
+	t.Parallel()
+	alice, bob := e.User(t, "alice"), e.User(t, "bob")
+	room := e.Room(t, alice, []*User{bob})
+	e.Model.Script(t, room.ID.String(), toolThenAnswer("get_time", `{"timezone":"Europe/Helsinki"}`, "It's noon"))
+
+	room.WaitForBot(t, alice.Ask(t, room, "what time is it?"))
+	room.WaitForBot(t, bob.Ask(t, room, "and what's the date?"))
+
+	turns := turnRequests(e, room)
+	if len(turns) < 3 {
+		t.Fatalf("the model got %d requests, want two for Alice's turn and at least one for Bob's", len(turns))
+	}
+	sent := func(req fakenet.ModelRequest) []string {
+		messages := make([]string, len(req.Messages))
+		for i, message := range req.Messages {
+			messages[i] = string(mustJSON(message))
+		}
+		return messages
+	}
+	alices, bobs := sent(turns[1]), sent(turns[2])
+	if !strings.Contains(turns[1].LastUserText(), "what time is it?") || len(turns[1].TurnToolResults()) != 1 ||
+		!strings.Contains(turns[2].LastUserText(), "what's the date?") || len(turns[2].TurnToolResults()) != 0 {
+		t.Fatal("the second request isn't the last of Alice's turn, or the third the first of Bob's")
+	}
+	for i, message := range alices {
+		if i >= len(bobs) || bobs[i] != message {
+			got := "nothing"
+			if i < len(bobs) {
+				got = bobs[i]
+			}
+			t.Fatalf("Bob's turn's first request differs from Alice's turn's last at message %d of %d:\n%s\nwhere Alice's had\n%s",
+				i, len(alices), got, message)
+		}
+	}
+	if len(bobs) <= len(alices) {
+		t.Errorf("Bob's turn's first request has %d messages, no more than Alice's turn's last", len(bobs))
 	}
 }
 

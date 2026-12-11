@@ -200,7 +200,7 @@ func GetConversationsSince(ctx context.Context, roomID string, after, until int6
 	rows, err := pool.Query(ctx,
 		`SELECT id, room_id, user_id, message, role, timestamp, message_type, tool_call_id, tool_name, expiry,
 			turn_event_id, thread_root_id, sender_name, sent_at, mentions, unseen_before, has_image,
-			answer_event_id
+			turn_context, answer_event_id
 		FROM chat_history
 		WHERE room_id = $1 AND id > $2 AND id <= $3 AND message_type = 'text'
 		ORDER BY timestamp, id`,

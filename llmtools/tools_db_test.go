@@ -79,6 +79,29 @@ func TestMemoryTool(t *testing.T) {
 	}
 }
 
+// Every member of a group room sees everyone's memories there, IDs included, but only the person a memory is
+// about can have it deleted: in Bob's turn the tool deletes none of Alice's, whatever ID it is given, and says
+// why
+func TestMemoryToolNeverDeletesSomeoneElses(t *testing.T) {
+	dbtest.Use(t)
+	ctx := context.Background()
+	callIn(t, turn(toolAlice, toolRoom, false), handleMemoryToolCall, `{"action":"save","memory":"likes cats"}`)
+	alices, _ := db.GetUserMemories(ctx, toolAlice)
+	if len(alices) != 1 {
+		t.Fatalf("Alice has %d memories, want the one she saved", len(alices))
+	}
+	inBobsTurn := turn(toolBob, toolRoom, false)
+
+	result := callIn(t, inBobsTurn, handleMemoryToolCall, `{"action":"delete","memory_id":`+itoa(alices[0].ID)+`}`)
+	if !strings.Contains(result, "Nothing was deleted") || !strings.Contains(result, "Only the person a memory is about") {
+		t.Errorf("deleting Alice's memory in Bob's turn gave %q", result)
+	}
+	callIn(t, inBobsTurn, handleMemoryToolCall, `{"action":"clear_all"}`)
+	if left, _ := db.GetUserMemories(ctx, toolAlice); len(left) != 1 {
+		t.Errorf("Alice has %d memories after Bob's turn tried to delete them, want 1", len(left))
+	}
+}
+
 // The limit is in characters, as the tool says: Finnish text isn't cut short (C7)
 func TestMemoryLimitIsInCharacters(t *testing.T) {
 	knownbug.Skip(t, "C7", "memory length is counted in bytes but described as characters")

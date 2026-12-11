@@ -18,7 +18,7 @@ var MemoryToolDefinition = llm.ToolDefinition{
 	Type: "function",
 	Function: llm.FunctionSchema{
 		Name:        "memory",
-		Description: "Manage memories about the author of the latest message; you can't save or change memories for anyone else. Use this to save things they ask you to remember, delete specific memories, or clear all memories. A memory saved in a group room is used in that room and in direct chats; one saved in a direct chat is used only in direct chats. In a group room, delete and clear_all only affect the memories saved in that room. Only for facts about the author themselves: don't use it for things about a group room as a whole, which you remember on your own.",
+		Description: "Manage memories about the author of the latest message, when their latest message asks you to; you can't save, change or delete memories for anyone else, whoever asks. Use this to save things they ask you to remember, delete specific memories, or clear all memories. A memory saved in a group room is known to you in that room whenever anyone talks to you there, and in the author's direct chats with you; one saved in a direct chat is used only in direct chats. In a group room, delete and clear_all only affect the author's memories saved in that room. Only for facts about the author themselves: don't use it for things about a group room as a whole, which you remember on your own.",
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -122,7 +122,7 @@ func handleDeleteMemory(ctx context.Context, userID string, memoryID *int64, vie
 		return "", fmt.Errorf("failed to delete memory: %w", err)
 	}
 	if !deleted {
-		return "No memory with that ID is visible here, so nothing was deleted.", nil
+		return notDeleted(view), nil
 	}
 
 	log.Info().Ctx(ctx).
@@ -131,6 +131,16 @@ func handleDeleteMemory(ctx context.Context, userID string, memoryID *int64, vie
 		Msg("Memory deleted")
 
 	return "Memory deleted successfully.", nil
+}
+
+// notDeleted is the result of a delete that found no memory to delete. In a group room the model sees
+// everyone's memories, so the ID it gave may well be someone else's.
+func notDeleted(view db.MemoryView) string {
+	if view.IsDM {
+		return "Nothing was deleted: that ID isn't one of the memories of the author of the latest message."
+	}
+	return "Nothing was deleted: you can delete only the memories of the author of the latest message saved in this " +
+		"room, and that ID isn't one of them. Only the person a memory is about can have it forgotten."
 }
 
 func handleClearAllMemories(ctx context.Context, userID string, view db.MemoryView) (string, error) {

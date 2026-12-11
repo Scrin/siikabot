@@ -38,7 +38,7 @@ func TestToolCallRowsStoreCallsBeforeResponses(t *testing.T) {
 
 func TestUserTurnReadsBackAUserRow(t *testing.T) {
 	sentAt := time.Date(2026, 9, 25, 14, 2, 0, 0, time.UTC)
-	name, unseen, hasImage := "Bob", 3, true
+	name, unseen, hasImage, shown := "Bob", 3, true, "The date and time as you answer this message: now."
 	carol := QuotedMessage{EventID: "$carol", Sender: "@carol:x", SenderName: "Carol", SentAt: sentAt, Kind: QuoteImage}
 	dave := QuotedMessage{EventID: "$dave", Sender: "@bot:x", SenderName: "Bot", SentAt: sentAt, Kind: QuoteText, Body: "[ci]: see this", RelayedBy: "ci"}
 	erin := QuotedMessage{EventID: "$erin", Sender: "@erin:x", SenderName: "Erin", SentAt: sentAt, Kind: QuoteDeleted}
@@ -50,7 +50,7 @@ func TestUserTurnReadsBackAUserRow(t *testing.T) {
 	row := ChatMessage{
 		RoomID: "!room:x", UserID: "@bob:x", Message: "what is this?", Role: "user", MessageType: "text",
 		TurnEventID: "$bob", SenderName: &name, SentAt: &sentAt, Mentions: []Mention{}, UnseenBefore: &unseen,
-		HasImage: &hasImage,
+		HasImage: &hasImage, TurnContext: &shown,
 		References: []Reference{
 			{Relation: RelationReply, QuotedMessage: carol},
 			{Relation: RelationLink, QuotedMessage: dave},
@@ -60,7 +60,8 @@ func TestUserTurnReadsBackAUserRow(t *testing.T) {
 	}
 
 	turn := row.UserTurn()
-	if turn.EventID != "$bob" || turn.ThreadRootID != "" || turn.SenderName != "Bob" || turn.UnseenBefore != 3 || !turn.HasImage {
+	if turn.EventID != "$bob" || turn.ThreadRootID != "" || turn.SenderName != "Bob" || turn.UnseenBefore != 3 || !turn.HasImage ||
+		turn.Context != shown {
 		t.Errorf("UserTurn() = %#v", turn)
 	}
 	if turn.ReplyTo == nil || *turn.ReplyTo != carol {

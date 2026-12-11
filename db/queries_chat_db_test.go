@@ -118,6 +118,7 @@ func TestChatHistoryRoundTrip(t *testing.T) {
 	turn.Mentions = []Mention{{UserID: bob, Name: "Bob"}}
 	turn.UnseenBefore = 4
 	turn.HasImage = true
+	turn.Context = "The date and time as you answer this message: now.\n\nNote: about this message."
 	turn.ReplyTo = &QuotedMessage{EventID: "$r", Sender: bob, SenderName: "Bob", SentAt: chatT0.Add(-time.Hour),
 		Kind: QuoteText, Body: "my plan"}
 	turn.Links = []QuotedMessage{
@@ -156,7 +157,8 @@ func TestChatHistoryRoundTrip(t *testing.T) {
 	}
 
 	got := rows[0].UserTurn()
-	if got.UserID != alice || got.UnseenBefore != 4 || !got.HasImage || len(got.Mentions) != 1 || got.Mentions[0].Name != "Bob" {
+	if got.UserID != alice || got.UnseenBefore != 4 || !got.HasImage || len(got.Mentions) != 1 || got.Mentions[0].Name != "Bob" ||
+		got.Context != turn.Context {
 		t.Errorf("the user turn reads back as %+v", got)
 	}
 	if got.ReplyTo == nil || got.ReplyTo.Body != "my plan" || !got.ReplyTo.SentAt.Equal(turn.ReplyTo.SentAt) {
@@ -176,6 +178,37 @@ func TestChatHistoryRoundTrip(t *testing.T) {
 	}
 	if image, ok := rows[0].UserTurn().ImageOf("$l1"); !ok || !bytes.Equal(image.Data, []byte("linked image")) {
 		t.Errorf("the linked image's data is %q", image.Data)
+	}
+}
+
+// Every user row has the turn context it was shown with, which is replayed before it, and no other row
+// has one
+func TestOnlyUserRowsHaveATurnContext(t *testing.T) {
+	useTestDatabase(t)
+	ctx := context.Background()
+	insert := func(role, messageType string, turnContext *string) error {
+		name, sentAt, unseen, hasImage := "alice", chatT0, 0, false
+		row := ChatMessage{RoomID: roomA, UserID: alice, Message: "m", Role: role, MessageType: messageType,
+			TurnEventID: "$q", TurnContext: turnContext}
+		if role == "user" {
+			row.SenderName, row.SentAt, row.Mentions, row.UnseenBefore, row.HasImage = &name, &sentAt, []Mention{}, &unseen, &hasImage
+		} else {
+			answer := "$a"
+			row.AnswerEventID = &answer
+		}
+		_, err := insertChatMessage(ctx, pool, row)
+		return err
+	}
+	shown := "The date and time as you answer this message: now."
+
+	if err := insert("user", "text", &shown); err != nil {
+		t.Errorf("a user row with a turn context is refused: %v", err)
+	}
+	if err := insert("user", "text", nil); err == nil {
+		t.Error("a user row without a turn context is stored")
+	}
+	if err := insert("assistant", "text", &shown); err == nil {
+		t.Error("an answer with a turn context is stored")
 	}
 }
 
