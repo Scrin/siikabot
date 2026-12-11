@@ -11,6 +11,9 @@ BEGIN;
 -- - whois_lookup reads the registries' RDAP records, with routing for addresses and AS numbers, and WHOIS only
 --   where a registry has no RDAP
 -- - get_fingrid_power_stats takes a moment or a range, and shows battery discharging, CO2 and forecasts
+-- - get_news_headlines reads one of three feeds, with each story's lead
+-- - get_exchange_rates converts between any two currencies, and gives a day's rates in the last 90 days
+-- - wikipedia_summary offers the closest articles when a title finds none, or has several meanings
 -- Stored turns hold calls and results in the old forms, so every room starts over, exactly as if !chat reset
 -- had been run everywhere. The tables that hang off chat_history go with it, since PostgreSQL won't truncate a
 -- table others reference on its own. Reminders, memories, the bot's memories of rooms, room_memory_progress

@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
-	"io"
+	"html"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -14,15 +15,28 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// newsFeeds are Yle's feeds the tool reads, by the name the model asks with
+var newsFeeds = map[string]struct{ url, name string }{
+	"main":    {"https://yle.fi/rss/uutiset/paauutiset", "Yle Uutiset's main headlines, in Finnish"},
+	"latest":  {"https://yle.fi/rss/uutiset/tuoreimmat", "Yle Uutiset's latest news, in Finnish"},
+	"english": {"https://yle.fi/rss/news", "Yle News, in English"},
+}
+
 // NewsToolDefinition returns the tool definition for the news headlines tool
 var NewsToolDefinition = llm.ToolDefinition{
 	Type: "function",
 	Function: llm.FunctionSchema{
 		Name:        "get_news_headlines",
-		Description: "Get the latest news headlines from Yle (Finnish Broadcasting Company)",
+		Description: "Get the latest news headlines from Yle, the Finnish Broadcasting Company, with each story's lead and link.",
 		Parameters: json.RawMessage(`{
 				"type": "object",
-				"properties": {}
+				"properties": {
+					"feed": {
+						"type": "string",
+						"enum": ["main", "latest", "english"],
+						"description": "main (the default): the main headlines, in Finnish. latest: the latest news, in Finnish. english: Yle News, in English."
+					}
+				}
 			}`),
 	},
 	Handler:          handleNewsToolCall,
@@ -30,18 +44,46 @@ var NewsToolDefinition = llm.ToolDefinition{
 	Trusted:          true,
 }
 
+const (
+	// maxNewsItems is how many stories the tool lists, which keeps the result under the 4 KB later turns replay
+	maxNewsItems = 12
+	// maxLeadRunes is where a story's lead is cut
+	maxLeadRunes = 150
+	// maxNewsCategories is how many of a story's categories are shown
+	maxNewsCategories = 2
+)
+
+// htmlTag is a tag in a feed's text, which some feeds have
+var htmlTag = regexp.MustCompile(`<[^>]*>`)
+
 // handleNewsToolCall handles news headlines tool calls
 func handleNewsToolCall(ctx context.Context, arguments string) (string, error) {
-	// Log the raw arguments for debugging
+	var args struct {
+		Feed string `json:"feed"`
+	}
+
 	log.Debug().Ctx(ctx).Str("arguments", arguments).Msg("Received news headlines tool call")
 
-	// Get news headlines from Yle RSS feed
-	headlines, err := getNewsHeadlines(ctx)
+	if arguments != "" {
+		if err := json.Unmarshal([]byte(arguments), &args); err != nil {
+			log.Error().Ctx(ctx).Err(err).Str("arguments", arguments).Msg("Failed to parse news tool arguments")
+			return "", fmt.Errorf("failed to parse arguments: %w", err)
+		}
+	}
+	name := strings.ToLower(strings.TrimSpace(args.Feed))
+	if name == "" {
+		name = "main"
+	}
+	feed, ok := newsFeeds[name]
+	if !ok {
+		return "", fmt.Errorf("unknown feed %q: use main, latest or english", args.Feed)
+	}
+
+	headlines, err := getNewsHeadlines(ctx, feed.url)
 	if err != nil {
 		return "", err
 	}
-
-	return formatNewsHeadlines(headlines), nil
+	return formatNewsHeadlines(feed.name, headlines), nil
 }
 
 // RSSFeed represents the RSS feed structure
@@ -67,104 +109,65 @@ type RSSItem struct {
 // NewsHeadline represents a processed news headline
 type NewsHeadline struct {
 	Title      string
+	Lead       string
 	Link       string
 	Categories []string
 	PubDate    time.Time
 }
 
-// getNewsHeadlines fetches news headlines from the Yle RSS feed
-func getNewsHeadlines(ctx context.Context) ([]NewsHeadline, error) {
-	// Yle RSS feed URL
-	feedURL := "https://yle.fi/rss/uutiset/paauutiset"
-
+// getNewsHeadlines reads a feed's stories
+func getNewsHeadlines(ctx context.Context, feedURL string) ([]NewsHeadline, error) {
 	log.Debug().Ctx(ctx).Str("url", feedURL).Msg("Fetching news headlines")
 
-	// Create HTTP request
-	req, err := http.NewRequestWithContext(ctx, "GET", feedURL, nil)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", feedURL).Msg("Failed to create news API request")
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Execute the request
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", feedURL).Msg("Failed to fetch news headlines")
-		return nil, fmt.Errorf("failed to fetch news headlines: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		log.Error().Ctx(ctx).Int("status_code", resp.StatusCode).Str("url", feedURL).Msg("News API returned non-OK status")
-		return nil, fmt.Errorf("API returned status code %d", resp.StatusCode)
-	}
-
-	// Read the response body
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", feedURL).Msg("Failed to read news API response")
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// Parse the XML
 	var feed RSSFeed
-	if err := xml.Unmarshal(body, &feed); err != nil {
-		log.Error().Ctx(ctx).Err(err).Msg("Failed to parse RSS feed")
-		return nil, fmt.Errorf("failed to parse RSS feed: %w", err)
+	options := fetchOptions{Header: http.Header{"Accept": {"application/rss+xml, application/xml"}}}
+	if err := getXML(ctx, feedURL, options, &feed); err != nil {
+		return nil, fmt.Errorf("failed to read the news feed: %w", err)
 	}
 
-	// Process all headlines
 	headlines := make([]NewsHeadline, 0, len(feed.Channel.Items))
 	for _, item := range feed.Channel.Items {
-		// Parse the publication date
-		pubDate, err := time.Parse(time.RFC1123, item.PubDate)
+		pubDate, err := time.Parse(time.RFC1123Z, item.PubDate)
 		if err != nil {
-			// Try alternative format if standard RFC1123 fails
-			pubDate, err = time.Parse(time.RFC1123Z, item.PubDate)
-			if err != nil {
-				// Use current time as fallback
-				pubDate = time.Now()
-			}
+			pubDate, _ = time.Parse(time.RFC1123, item.PubDate)
 		}
-
+		lead := strings.Join(strings.Fields(html.UnescapeString(htmlTag.ReplaceAllString(item.Description, " "))), " ")
 		headlines = append(headlines, NewsHeadline{
-			Title:      item.Title,
-			Link:       item.Link,
+			Title:      strings.TrimSpace(item.Title),
+			Lead:       lead,
+			Link:       strings.TrimSpace(item.Link),
 			Categories: item.Categories,
 			PubDate:    pubDate,
 		})
 	}
-
 	return headlines, nil
 }
 
 // formatNewsHeadlines formats the news headlines into a readable string
-func formatNewsHeadlines(headlines []NewsHeadline) string {
+func formatNewsHeadlines(feedName string, headlines []NewsHeadline) string {
 	if len(headlines) == 0 {
-		return "No news headlines found."
+		return "The feed has no stories right now."
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Latest news headlines from Yle (%d):\n\n", len(headlines)))
-
-	for i, headline := range headlines {
-		// Format the publication date
-		formattedDate := headline.PubDate.Format("2006-01-02 15:04")
-
-		// Add category if available
-		category := ""
+	shown := min(len(headlines), maxNewsItems)
+	fmt.Fprintf(&sb, "%s: the %d latest stories\n", feedName, shown)
+	for i, headline := range headlines[:shown] {
+		fmt.Fprintf(&sb, "\n%d. %s", i+1, headline.Title)
 		if len(headline.Categories) > 0 {
-			category = fmt.Sprintf(" [%s]", strings.Join(headline.Categories, ", "))
+			categories := headline.Categories[:min(len(headline.Categories), maxNewsCategories)]
+			fmt.Fprintf(&sb, " [%s]", strings.Join(categories, ", "))
 		}
-
-		sb.WriteString(fmt.Sprintf("%d. %s%s\n", i+1, headline.Title, category))
-		sb.WriteString(fmt.Sprintf("   Published: %s\n", formattedDate))
-		sb.WriteString(fmt.Sprintf("   Link: %s\n", headline.Link))
-
-		if i < len(headlines)-1 {
-			sb.WriteString("\n")
+		sb.WriteString("\n")
+		if headline.Lead != "" {
+			fmt.Fprintf(&sb, "   %s\n", cutLine(headline.Lead, maxLeadRunes))
 		}
+		if !headline.PubDate.IsZero() {
+			fmt.Fprintf(&sb, "   %s | ", headline.PubDate.In(botLocation()).Format("2006-01-02 15:04"))
+		} else {
+			sb.WriteString("   ")
+		}
+		sb.WriteString(headline.Link + "\n")
 	}
-
-	return sb.String()
+	return strings.TrimSuffix(sb.String(), "\n")
 }

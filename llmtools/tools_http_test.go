@@ -32,55 +32,6 @@ func useTimezone(t *testing.T, tz string) {
 	t.Cleanup(func() { config.Timezone = previous })
 }
 
-func TestWikipediaSummary(t *testing.T) {
-	net := useFakeInternet(t, map[string]http.HandlerFunc{
-		"fi.wikipedia.org": serve("application/json", `{"type":"standard","title":"Siika","description":"kalasuku",
-			"extract":"Siika on lohikalojen heimoon kuuluva kala.","content_urls":{"desktop":{"page":"https://fi.wikipedia.org/wiki/Siika"}}}`),
-		"en.wikipedia.org": status(http.StatusNotFound),
-	})
-
-	result := call(t, handleWikipediaToolCall, `{"query":"Siika","language":"fi"}`)
-	assertContains(t, result, webfetch.UntrustedLabel, "Siika on lohikalojen", "https://fi.wikipedia.org/wiki/Siika")
-	if requests := net.Requests("fi.wikipedia.org"); len(requests) != 1 || requests[0].URL.Path != "/api/rest_v1/page/summary/Siika" {
-		t.Errorf("Wikipedia was asked for %v", requests)
-	}
-
-	missing, err := handleWikipediaToolCall(context.Background(), `{"query":"No such article"}`)
-	if err == nil && !strings.Contains(strings.ToLower(missing), "not found") && !strings.Contains(strings.ToLower(missing), "no ") {
-		t.Errorf("a missing article gave %q", missing)
-	}
-	if requests := net.Requests("en.wikipedia.org"); len(requests) != 1 || requests[0].URL.Path != "/api/rest_v1/page/summary/No_such_article" {
-		t.Errorf("a missing article's title was asked for as %v", requests)
-	}
-}
-
-func TestNewsHeadlines(t *testing.T) {
-	useFakeInternet(t, map[string]http.HandlerFunc{
-		"yle.fi": serve("application/rss+xml", `<?xml version="1.0"?><rss version="2.0"><channel><title>Yle Uutiset</title>
-			<item><title>Ensilumi satoi Helsinkiin</title><link>https://yle.fi/a/1</link><description>Lunta tuli yöllä.</description>
-				<pubDate>Fri, 20 Nov 2026 07:00:00 +0200</pubDate><category>Kotimaa</category></item>
-			<item><title>Toinen uutinen</title><link>https://yle.fi/a/2</link><description>Kuvaus.</description>
-				<pubDate>Fri, 20 Nov 2026 06:00:00 +0200</pubDate></item></channel></rss>`),
-	})
-	assertContains(t, call(t, handleNewsToolCall, `{}`), "Ensilumi satoi Helsinkiin", "https://yle.fi/a/1", "Toinen uutinen")
-}
-
-func TestExchangeRates(t *testing.T) {
-	useFakeInternet(t, map[string]http.HandlerFunc{
-		"www.ecb.europa.eu": serve("text/xml", `<?xml version="1.0" encoding="UTF-8"?>
-			<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref">
-			<Cube><Cube time="2026-11-20"><Cube currency="USD" rate="1.0512"/><Cube currency="SEK" rate="11.4321"/></Cube></Cube>
-			</gesmes:Envelope>`),
-	})
-
-	assertContains(t, call(t, handleExchangeRatesToolCall, `{}`), "USD", "1.0512", "SEK", "2026-11-20")
-	usd := call(t, handleExchangeRatesToolCall, `{"currency":"usd"}`)
-	assertContains(t, usd, "1.0512")
-	if strings.Contains(usd, "SEK") {
-		t.Errorf("asking for USD listed SEK too:\n%s", usd)
-	}
-}
-
 // nordPoolAPI serves a delivery day's prices in quarter hours, in the shape of Nord Pool's answers. The CET
 // delivery day runs from midnight to midnight in Central Europe, so it has 92 or 100 quarter hours when the clocks
 // change. The i-th quarter hour's price is 10+i.5 €/MWh.

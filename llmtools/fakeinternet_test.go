@@ -68,7 +68,7 @@ func useFakeInternet(t *testing.T, handlers map[string]http.HandlerFunc) *fakeIn
 
 	// The tools that cache keep nothing from another test
 	exchangeRatesCacheMutex.Lock()
-	exchangeRatesCache = nil
+	exchangeRatesCache = map[string]cachedRates{}
 	exchangeRatesCacheMutex.Unlock()
 	electricityPriceCacheMutex.Lock()
 	electricityPriceCache = map[string]deliveryDay{}

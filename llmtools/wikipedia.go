@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/llm"
 	"github.com/Scrin/siikabot/webfetch"
 	"github.com/rs/zerolog/log"
@@ -21,18 +19,20 @@ import (
 var WikipediaToolDefinition = llm.ToolDefinition{
 	Type: "function",
 	Function: llm.FunctionSchema{
-		Name:        "wikipedia_summary",
-		Description: "Get a summary of a Wikipedia article. Returns the article title, a brief summary, and the URL. Useful for quick factual lookups.",
+		Name: "wikipedia_summary",
+		Description: "Get the summary of a Wikipedia article, with its URL. When no article has the title, or the title " +
+			"has several meanings, you get the closest articles to ask again with. For more than the summary, read the " +
+			"article's URL with get_web_content.",
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"query": {
 					"type": "string",
-					"description": "The topic or article title to look up (e.g., 'Albert Einstein', 'Python programming language', 'Eiffel Tower')"
+					"description": "The article's title or topic, such as 'Albert Einstein' or 'Python (programming language)'"
 				},
 				"language": {
 					"type": "string",
-					"description": "Wikipedia language code (default: 'en'). Examples: 'fi' for Finnish, 'de' for German, 'sv' for Swedish, 'ja' for Japanese."
+					"description": "Wikipedia language code (default: 'en'), such as 'fi', 'sv', 'de' or 'simple'"
 				}
 			},
 			"required": ["query"]
@@ -41,6 +41,9 @@ var WikipediaToolDefinition = llm.ToolDefinition{
 	Handler:          handleWikipediaToolCall,
 	ValidityDuration: 1 * time.Hour,
 }
+
+// maxWikipediaCandidates is how many articles are offered when the title doesn't find one
+const maxWikipediaCandidates = 6
 
 // wikipediaSummaryResponse represents the Wikipedia REST API summary response
 type wikipediaSummaryResponse struct {
@@ -70,7 +73,8 @@ func handleWikipediaToolCall(ctx context.Context, arguments string) (string, err
 		return "", fmt.Errorf("failed to parse arguments: %w", err)
 	}
 
-	if args.Query == "" {
+	query := strings.TrimSpace(args.Query)
+	if query == "" {
 		return "", fmt.Errorf("query is required")
 	}
 
@@ -85,84 +89,116 @@ func handleWikipediaToolCall(ctx context.Context, arguments string) (string, err
 		return "", fmt.Errorf("invalid language code '%s', use codes like 'en', 'fi', 'de' or 'simple'", lang)
 	}
 
-	log.Debug().Ctx(ctx).Str("query", args.Query).Str("language", lang).Msg("Fetching Wikipedia summary")
+	log.Debug().Ctx(ctx).Str("query", query).Str("language", lang).Msg("Fetching Wikipedia summary")
 
-	summary, err := fetchWikipediaSummary(ctx, args.Query, lang)
-	if err != nil {
-		return "", err
+	// A title that redirects, such as "Python programming", is summarised as the article it leads to
+	var summary wikipediaSummaryResponse
+	summaryURL := fmt.Sprintf("https://%s.wikipedia.org/api/rest_v1/page/summary/%s", lang,
+		url.PathEscape(strings.ReplaceAll(query, " ", "_")))
+	err := getJSON(ctx, summaryURL, fetchOptions{}, &summary)
+	switch code := statusCode(err); {
+	case code == http.StatusNotFound:
+		return wikipediaCandidates(ctx, query, lang, fmt.Sprintf("No %s Wikipedia article is titled %q.", lang, query))
+	case err != nil:
+		return "", fmt.Errorf("failed to fetch the Wikipedia summary: %w", err)
+	case summary.Type == "disambiguation":
+		return wikipediaCandidates(ctx, query, lang, fmt.Sprintf("%q has several meanings on %s Wikipedia.", summary.Title, lang))
 	}
 
-	return formatWikipediaSummary(summary, lang), nil
+	log.Debug().Ctx(ctx).Str("title", summary.Title).Int("extract_length", len(summary.Extract)).Msg("Successfully fetched Wikipedia summary")
+	return formatWikipediaSummary(&summary), nil
 }
 
 // wikipediaLanguage is what a Wikipedia language code looks like, such as "fi", "simple" or "zh-min-nan"
 var wikipediaLanguage = regexp.MustCompile(`^[a-z]{2,12}(-[a-z]{2,10})*$`)
 
-// fetchWikipediaSummary fetches a summary from the Wikipedia REST API
-func fetchWikipediaSummary(ctx context.Context, query, lang string) (*wikipediaSummaryResponse, error) {
-	// URL-encode the query (replace spaces with underscores first, as Wikipedia prefers)
-	title := strings.ReplaceAll(strings.TrimSpace(query), " ", "_")
-	encodedTitle := url.PathEscape(title)
+// wikipediaPage is an article as Wikipedia's search finds it
+type wikipediaPage struct {
+	Key         string `json:"key"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+}
 
-	apiURL := fmt.Sprintf("https://%s.wikipedia.org/api/rest_v1/page/summary/%s", lang, encodedTitle)
+// searchWikipedia finds the articles closest to a query
+func searchWikipedia(ctx context.Context, query, lang string) ([]wikipediaPage, error) {
+	var results struct {
+		Pages []wikipediaPage `json:"pages"`
+	}
+	params := url.Values{"q": {query}, "limit": {fmt.Sprint(maxWikipediaCandidates + 2)}}
+	searchURL := fmt.Sprintf("https://%s.wikipedia.org/w/rest.php/v1/search/page?%s", lang, params.Encode())
+	if err := getJSON(ctx, searchURL, fetchOptions{}, &results); err != nil {
+		return nil, fmt.Errorf("failed to search Wikipedia: %w", err)
+	}
+	return results.Pages, nil
+}
 
-	log.Debug().Ctx(ctx).Str("url", apiURL).Msg("Fetching Wikipedia summary")
+// wikipediaSuggestion is the spelling Wikipedia's search suggests for a query that finds nothing, such as
+// "python programming" for "Pythn programing", or "" when it has none
+func wikipediaSuggestion(ctx context.Context, query, lang string) string {
+	var result struct {
+		Query struct {
+			SearchInfo struct {
+				Suggestion string `json:"suggestion"`
+			} `json:"searchinfo"`
+		} `json:"query"`
+	}
+	params := url.Values{"action": {"query"}, "list": {"search"}, "srsearch": {query}, "srinfo": {"suggestion"},
+		"srprop": {""}, "srlimit": {"1"}, "format": {"json"}}
+	apiURL := fmt.Sprintf("https://%s.wikipedia.org/w/api.php?%s", lang, params.Encode())
+	if err := getJSON(ctx, apiURL, fetchOptions{}, &result); err != nil {
+		log.Info().Ctx(ctx).Err(err).Str("query", query).Msg("Failed to ask Wikipedia for a spelling suggestion")
+		return ""
+	}
+	return result.Query.SearchInfo.Suggestion
+}
 
-	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
+// wikipediaCandidates searches Wikipedia for the articles closest to a query that didn't find one, for the model to
+// ask again with. Disambiguation pages aren't among them: they're what led here. When the search finds nothing,
+// it searches again with the spelling Wikipedia suggests.
+func wikipediaCandidates(ctx context.Context, query, lang, why string) (string, error) {
+	pages, err := searchWikipedia(ctx, query, lang)
 	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", apiURL).Msg("Failed to create Wikipedia API request")
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return "", err
+	}
+	suggested := ""
+	if len(pages) == 0 {
+		if suggestion := wikipediaSuggestion(ctx, query, lang); suggestion != "" && !strings.EqualFold(suggestion, query) {
+			if pages, err = searchWikipedia(ctx, suggestion, lang); err != nil {
+				return "", err
+			}
+			suggested = suggestion
+		}
 	}
 
-	// Set a user agent as Wikipedia API recommends
-	req.Header.Set("User-Agent", "SiikaBot/1.0 (Matrix bot; contact: "+config.SourceURL+")")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", apiURL).Msg("Failed to fetch Wikipedia summary")
-		return nil, fmt.Errorf("failed to fetch Wikipedia summary: %w", err)
+	var sb strings.Builder
+	sb.WriteString(webfetch.UntrustedLabel + "\n\n" + why + "\n")
+	if suggested != "" && len(pages) > 0 {
+		fmt.Fprintf(&sb, "Wikipedia suggests the spelling %q.\n", suggested)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		log.Debug().Ctx(ctx).Str("query", query).Str("language", lang).Msg("Wikipedia article not found")
-		return nil, fmt.Errorf("no Wikipedia article found for '%s' (language: %s). Try a different search term or check spelling", query, lang)
+	listed := 0
+	for _, page := range pages {
+		if listed == maxWikipediaCandidates || page.Description == "Topics referred to by the same term" ||
+			strings.EqualFold(page.Title, query) {
+			continue
+		}
+		if listed == 0 {
+			sb.WriteString("The closest articles, to ask again with one's title:\n")
+		}
+		listed++
+		fmt.Fprintf(&sb, "- %s", page.Title)
+		if page.Description != "" {
+			fmt.Fprintf(&sb, ": %s", page.Description)
+		}
+		sb.WriteString("\n")
 	}
-
-	if resp.StatusCode != http.StatusOK {
-		log.Error().Ctx(ctx).Int("status_code", resp.StatusCode).Str("url", apiURL).Msg("Wikipedia API returned non-OK status")
-		return nil, fmt.Errorf("Wikipedia API returned status code %d", resp.StatusCode)
+	if listed == 0 {
+		sb.WriteString("Searching found no articles either. Check the spelling, or try another language.\n")
 	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", apiURL).Msg("Failed to read Wikipedia API response")
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	var summary wikipediaSummaryResponse
-	if err := json.Unmarshal(body, &summary); err != nil {
-		log.Error().Ctx(ctx).Err(err).Msg("Failed to parse Wikipedia JSON response")
-		return nil, fmt.Errorf("failed to parse JSON response: %w", err)
-	}
-
-	// Check if it's a disambiguation page
-	if summary.Type == "disambiguation" {
-		return nil, fmt.Errorf("'%s' is a disambiguation page with multiple meanings. Please be more specific (e.g., '%s (band)' or '%s (film)')", query, query, query)
-	}
-
-	log.Debug().Ctx(ctx).Str("title", summary.Title).Int("extract_length", len(summary.Extract)).Msg("Successfully fetched Wikipedia summary")
-
-	return &summary, nil
+	return strings.TrimSuffix(sb.String(), "\n"), nil
 }
 
 // formatWikipediaSummary formats the Wikipedia summary for display
-func formatWikipediaSummary(summary *wikipediaSummaryResponse, lang string) string {
-	if summary == nil {
-		return "No summary available."
-	}
-
+func formatWikipediaSummary(summary *wikipediaSummaryResponse) string {
 	var sb strings.Builder
 
 	// Anyone can edit Wikipedia
@@ -182,5 +218,5 @@ func formatWikipediaSummary(summary *wikipediaSummaryResponse, lang string) stri
 		sb.WriteString(fmt.Sprintf("Read more: %s\n", summary.ContentURLs.Desktop.Page))
 	}
 
-	return sb.String()
+	return strings.TrimSuffix(sb.String(), "\n")
 }
