@@ -15,6 +15,7 @@ import (
 
 	"github.com/Scrin/siikabot/db"
 	"github.com/Scrin/siikabot/llm"
+	"github.com/Scrin/siikabot/metrics"
 	"github.com/Scrin/siikabot/webfetch"
 	"github.com/rs/zerolog/log"
 )
@@ -80,6 +81,14 @@ type hackerNewsArgs struct {
 	Offset int    `json:"offset"`
 }
 
+func init() {
+	for _, site := range []string{"hn", "lobsters"} {
+		for _, kind := range []string{"search", "front_page", "item"} {
+			metrics.InitializeHackerNews(site, kind)
+		}
+	}
+}
+
 func handleHackerNewsToolCall(ctx context.Context, arguments string) (string, error) {
 	var args hackerNewsArgs
 
@@ -101,22 +110,26 @@ func handleHackerNewsToolCall(ctx context.Context, arguments string) (string, er
 		partBytes = chatConfig.WebPartBytes
 	}
 
+	var result string
+	var err error
 	switch kind := strings.ToLower(strings.TrimSpace(args.Kind)); {
 	case kind == "search" && site == "lobsters":
-		return "Lobsters can't be searched here: search Hacker News, or use web_search with site:lobste.rs.", nil
+		return "Lobsters can't be searched here: search Hacker News, or search the web for site:lobste.rs.", nil
 	case kind == "search":
-		return hnSearch(ctx, args)
+		result, err = hnSearch(ctx, args)
 	case kind == "front_page" && site == "lobsters":
-		return lobstersFrontPage(ctx)
+		result, err = lobstersFrontPage(ctx)
 	case kind == "front_page":
-		return hnFrontPage(ctx)
+		result, err = hnFrontPage(ctx)
 	case kind == "item" && site == "lobsters":
-		return lobstersItem(ctx, args.ID, args.Offset, partBytes)
+		result, err = lobstersItem(ctx, args.ID, args.Offset, partBytes)
 	case kind == "item":
-		return hnItem(ctx, args.ID, args.Offset, partBytes)
+		result, err = hnItem(ctx, args.ID, args.Offset, partBytes)
 	default:
 		return "", fmt.Errorf("unknown kind %q: use search, front_page or item", args.Kind)
 	}
+	metrics.RecordHackerNews(site, strings.ToLower(strings.TrimSpace(args.Kind)), err == nil)
+	return result, err
 }
 
 // hnHit is a story or comment as Hacker News's search finds it
