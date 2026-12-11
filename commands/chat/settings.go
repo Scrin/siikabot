@@ -247,8 +247,9 @@ var settings = []setting{
 		key:     "web_part_bytes",
 		group:   "Tools",
 		unit:    "bytes",
-		summary: "the page text one get_web_content call returns",
-		help: "How much of a page one get_web_content call returns. A longer page comes in parts, and the model " +
+		summary: "how much of a long tool result one call returns",
+		help: "How much of a long tool result one call returns: a web page from get_web_content, and long texts " +
+			"from other tools, such as an issue and its comments. A longer result comes in parts, and the model " +
 			"asks for the next part when it needs it.",
 		allowed: func(db.ChatConfig) string { return fmt.Sprintf("%d to %d bytes", minWebPartBytes, maxWebPartBytes) },
 		example: "16k",

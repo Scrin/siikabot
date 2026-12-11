@@ -74,6 +74,28 @@ func TestWindowsCoverTheContent(t *testing.T) {
 	}
 }
 
+// A tool's long result comes in parts like a page, and reading on from each part's offset goes through it all
+func TestPart(t *testing.T) {
+	text := strings.Repeat("Sana sanalta. ", 100)
+
+	if whole := Part("short", 0, 500); whole != "short" {
+		t.Errorf("a text that fits is %q", whole)
+	}
+	first := Part(text, 0, 500)
+	if want := "\n---\n[Showing bytes 0–490 of 1400. Call again with offset=490 to read on.]"; !strings.HasSuffix(first, want) {
+		t.Errorf("the first part ends:\n%s\nwant:\n%s", first[len(first)-100:], want)
+	}
+	if want := "[Showing bytes 1000–1400 of 1400, the end of the content.]"; !strings.HasSuffix(Part(text, 1000, 500), want) {
+		t.Errorf("the last part doesn't end with %q", want)
+	}
+	if past := Part(text, 5000, 500); past != "The offset 5000 is past the end: the text is 1400 bytes long." {
+		t.Errorf("an offset past the end gives %q", past)
+	}
+	if negative := Part(text, -5, 500); negative != first {
+		t.Errorf("a negative offset gives a part other than the first:\n%s", negative)
+	}
+}
+
 func TestRenderPages(t *testing.T) {
 	result := Result{
 		URL:       "https://yle.fi/a/74-20227051",

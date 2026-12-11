@@ -43,30 +43,33 @@ const chatUsageRetention = 90 * 24 * time.Hour // 90 days
 // toolRegistry holds all available tools
 var toolRegistry *llm.ToolRegistry
 
+// newToolRegistry registers every tool the chat offers the model. Every tool is offered in every room.
+func newToolRegistry() *llm.ToolRegistry {
+	registry := llm.NewToolRegistry()
+	registry.RegisterTool(llmtools.ElectricityPricesToolDefinition)
+	registry.RegisterTool(llmtools.FMIToolDefinition)
+	registry.RegisterTool(llmtools.NewsToolDefinition)
+	registry.RegisterTool(llmtools.WebSearchToolDefinition)
+	registry.RegisterTool(llmtools.ManageRemindersToolDefinition)
+	registry.RegisterTool(llmtools.GitHubIssueToolDefinition)
+	registry.RegisterTool(llmtools.FingridToolDefinition)
+	registry.RegisterTool(llmtools.WebToolDefinition)
+	registry.RegisterTool(llmtools.WhoisToolDefinition)
+	registry.RegisterTool(llmtools.GitHubStatusToolDefinition)
+	registry.RegisterTool(llmtools.DNSToolDefinition)
+	registry.RegisterTool(llmtools.ExchangeRatesToolDefinition)
+	registry.RegisterTool(llmtools.TimezoneToolDefinition)
+	registry.RegisterTool(llmtools.WikipediaToolDefinition)
+	registry.RegisterTool(llmtools.MemoryToolDefinition)
+	registry.RegisterTool(llmtools.RoomMembersToolDefinition)
+	registry.RegisterTool(llmtools.MessageStatsToolDefinition)
+	registry.RegisterTool(llmtools.SourceCodeToolDefinition)
+	return registry
+}
+
 // Init initializes the chat module
 func Init(ctx context.Context) {
-	// Initialize the tool registry
-	toolRegistry = llm.NewToolRegistry()
-
-	// Register the tool implementations from the chat package
-	toolRegistry.RegisterTool(llmtools.ElectricityPricesToolDefinition)
-	toolRegistry.RegisterTool(llmtools.FMIToolDefinition)
-	toolRegistry.RegisterTool(llmtools.NewsToolDefinition)
-	toolRegistry.RegisterTool(llmtools.WebSearchToolDefinition)
-	toolRegistry.RegisterTool(llmtools.ManageRemindersToolDefinition)
-	toolRegistry.RegisterTool(llmtools.GitHubIssueToolDefinition)
-	toolRegistry.RegisterTool(llmtools.FingridToolDefinition)
-	toolRegistry.RegisterTool(llmtools.WebToolDefinition)
-	toolRegistry.RegisterTool(llmtools.WhoisToolDefinition)
-	toolRegistry.RegisterTool(llmtools.GitHubStatusToolDefinition)
-	toolRegistry.RegisterTool(llmtools.DNSToolDefinition)
-	toolRegistry.RegisterTool(llmtools.ExchangeRatesToolDefinition)
-	toolRegistry.RegisterTool(llmtools.TimezoneToolDefinition)
-	toolRegistry.RegisterTool(llmtools.WikipediaToolDefinition)
-	toolRegistry.RegisterTool(llmtools.MemoryToolDefinition)
-	toolRegistry.RegisterTool(llmtools.RoomMembersToolDefinition)
-	toolRegistry.RegisterTool(llmtools.MessageStatsToolDefinition)
-	toolRegistry.RegisterTool(llmtools.SourceCodeToolDefinition)
+	toolRegistry = newToolRegistry()
 
 	for _, s := range settings {
 		metrics.InitializeChatConfigKey(s.key)

@@ -1,0 +1,22 @@
+package chat
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+// maxToolDefinitionBytes caps the size of every tool definition together, as each request to the model carries
+// them. A change that takes them past it does so on purpose, and raises the cap with it.
+const maxToolDefinitionBytes = 14000
+
+func TestToolDefinitionsSize(t *testing.T) {
+	definitions, err := json.Marshal(newToolRegistry().GetToolDefinitions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the tool definitions are %d bytes", len(definitions))
+	if len(definitions) > maxToolDefinitionBytes {
+		t.Errorf("the tool definitions are %d bytes, over the cap of %d. Every request to the model carries them all: "+
+			"keep descriptions tight, or raise the cap if the growth is worth it", len(definitions), maxToolDefinitionBytes)
+	}
+}

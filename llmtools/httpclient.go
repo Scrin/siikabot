@@ -1,10 +1,20 @@
 package llmtools
 
 import (
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/testhooks"
+	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
@@ -20,4 +30,153 @@ const toolHTTPTimeout = 10 * time.Second
 var httpClient = &http.Client{
 	Timeout:   toolHTTPTimeout,
 	Transport: testhooks.Transport(otelhttp.NewTransport(http.DefaultTransport)),
+}
+
+// defaultMaxResponseBytes is the most of a response a tool reads, unless it asks for another limit
+const defaultMaxResponseBytes = 2 << 20
+
+// maxErrorExcerptBytes is how much of an error response's body a statusError keeps. APIs often explain in it
+// what was wrong.
+const maxErrorExcerptBytes = 500
+
+// toolUserAgent is the User-Agent every tool sends. Wikipedia and RIPEstat ask the clients of their APIs to say
+// who they are, and this names only the bot's public repository.
+func toolUserAgent() string {
+	return "SiikaBot/1.0 (Matrix bot; +" + config.SourceURL + ")"
+}
+
+// fetched is a response a tool has read
+type fetched struct {
+	Status int
+	Header http.Header
+	Body   []byte
+}
+
+// statusError is a response that isn't 2xx. A tool turns the ones its question can cause, such as a 404, into
+// an explanation for the model.
+type statusError struct {
+	URL  string
+	Code int
+	// Excerpt is the start of the response's body. The server wrote it, so it isn't part of the error's text,
+	// which reaches the model: a tool that shows it puts it under the untrusted label.
+	Excerpt string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("%s answered with HTTP %d", e.URL, e.Code)
+}
+
+// statusCode returns the HTTP status of a statusError, or 0 for any other error
+func statusCode(err error) int {
+	var status *statusError
+	if errors.As(err, &status) {
+		return status.Code
+	}
+	return 0
+}
+
+// fetchOptions are what a request needs beyond its URL
+type fetchOptions struct {
+	// Header is sent with the request, besides the User-Agent
+	Header http.Header
+	// MaxBytes is the most of the body read. A larger body is an error. Zero means defaultMaxResponseBytes.
+	MaxBytes int64
+	// Client is the client to send the request with, or nil for the shared one
+	Client *http.Client
+}
+
+// fetch GETs a URL as a tool does: with the tools' User-Agent, reading at most so much of the body. A response
+// that isn't 2xx is a *statusError, which a tool can tell apart from a failure to reach the host.
+func fetch(ctx context.Context, url string, options fetchOptions) (*fetched, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		log.Error().Ctx(ctx).Err(err).Str("url", url).Msg("Failed to create a tool's request")
+		return nil, fmt.Errorf("failed to create the request: %w", err)
+	}
+	for name, values := range options.Header {
+		for _, value := range values {
+			req.Header.Add(name, value)
+		}
+	}
+	req.Header.Set("User-Agent", toolUserAgent())
+
+	client := options.Client
+	if client == nil {
+		client = httpClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Error().Ctx(ctx).Err(err).Str("url", url).Msg("Failed to make a tool's request")
+		return nil, fmt.Errorf("failed to reach %s: %w", req.URL.Host, err)
+	}
+	defer resp.Body.Close()
+
+	maxBytes := options.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxResponseBytes
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		log.Error().Ctx(ctx).Err(err).Str("url", url).Int("status_code", resp.StatusCode).Msg("Failed to read a tool's response")
+		return nil, fmt.Errorf("failed to read the response from %s: %w", req.URL.Host, err)
+	}
+	if int64(len(body)) > maxBytes {
+		log.Error().Ctx(ctx).Str("url", url).Int64("max_bytes", maxBytes).Msg("A tool's response was too large")
+		return nil, fmt.Errorf("the response from %s is larger than %d bytes", req.URL.Host, maxBytes)
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		excerpt, _ := cutText(strings.TrimSpace(string(body)), maxErrorExcerptBytes)
+		log.Debug().Ctx(ctx).Str("url", url).Int("status_code", resp.StatusCode).Str("excerpt", excerpt).
+			Msg("A tool's request was answered with an error status")
+		return nil, &statusError{URL: url, Code: resp.StatusCode, Excerpt: excerpt}
+	}
+	return &fetched{Status: resp.StatusCode, Header: resp.Header, Body: body}, nil
+}
+
+// getJSON GETs a URL and decodes its JSON into v
+func getJSON(ctx context.Context, url string, options fetchOptions, v any) error {
+	if options.Header == nil {
+		options.Header = http.Header{}
+	}
+	if options.Header.Get("Accept") == "" {
+		options.Header.Set("Accept", "application/json")
+	}
+	resp, err := fetch(ctx, url, options)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(resp.Body, v); err != nil {
+		log.Error().Ctx(ctx).Err(err).Str("url", url).Int("body_bytes", len(resp.Body)).Msg("Failed to parse a tool's JSON response")
+		return fmt.Errorf("failed to parse the response from %s: %w", url, err)
+	}
+	return nil
+}
+
+// getXML GETs a URL and decodes its XML into v
+func getXML(ctx context.Context, url string, options fetchOptions, v any) error {
+	resp, err := fetch(ctx, url, options)
+	if err != nil {
+		return err
+	}
+	if err := xml.Unmarshal(resp.Body, v); err != nil {
+		log.Error().Ctx(ctx).Err(err).Str("url", url).Int("body_bytes", len(resp.Body)).Msg("Failed to parse a tool's XML response")
+		return fmt.Errorf("failed to parse the response from %s: %w", url, err)
+	}
+	return nil
+}
+
+// cutText cuts s to at most maxBytes bytes, never inside a character, and says whether it cut anything
+func cutText(s string, maxBytes int) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	if maxBytes <= 0 {
+		return "", true
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut], true
 }

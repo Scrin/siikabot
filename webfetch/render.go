@@ -50,14 +50,38 @@ func Render(result Result, offset, limit int) string {
 		out.WriteString(details + "\n\n")
 	}
 	out.WriteString(part)
+	out.WriteString(partFooter(start, end, total))
+	return out.String()
+}
+
+// Part cuts a long text for a tool result, as Render cuts a page: at most limit bytes of it from offset on, at a
+// good place to cut, with a line at the end saying which part it is and the offset to call again with to read
+// on. A text that fits whole comes back as it is.
+func Part(text string, offset, limit int) string {
+	if offset < 0 {
+		offset = 0
+	}
+	total := len(text)
+	if offset == 0 && total <= max(limit, 1) {
+		return text
+	}
+	if offset >= total {
+		return fmt.Sprintf("The offset %d is past the end: the text is %d bytes long.", offset, total)
+	}
+	part, start, end := window(text, offset, limit)
+	return part + partFooter(start, end, total)
+}
+
+// partFooter says which part of a long text a result shows, and how to read on: nothing when it shows the
+// whole text
+func partFooter(start, end, total int) string {
 	switch {
 	case end < total:
-		out.WriteString(fmt.Sprintf("\n---\n[Showing bytes %d–%d of %d. Call again with offset=%d to read on.]",
-			start, end, total, end))
+		return fmt.Sprintf("\n---\n[Showing bytes %d–%d of %d. Call again with offset=%d to read on.]", start, end, total, end)
 	case start > 0:
-		out.WriteString(fmt.Sprintf("\n---\n[Showing bytes %d–%d of %d, the end of the content.]", start, end, total))
+		return fmt.Sprintf("\n---\n[Showing bytes %d–%d of %d, the end of the content.]", start, end, total)
 	}
-	return out.String()
+	return ""
 }
 
 // details lists what's known about a page, on one line
