@@ -2,8 +2,12 @@ package calculate
 
 import (
 	"context"
+	"maps"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -161,5 +165,98 @@ func TestRunStopsWithTheTurn(t *testing.T) {
 	_, err := Run(ctx, Request{Code: "x = sorted([i * 7919 % 1000003 for i in range(3000000)])", Now: time.Now()})
 	if err == nil || time.Since(start) > 3*time.Second {
 		t.Errorf("a calculation outlived its turn: %v after %s", err, time.Since(start))
+	}
+}
+
+// childrenRunning finds this process's children that are calculations, by their PIDs
+func childrenRunning(t *testing.T) []string {
+	t.Helper()
+	tasks, _ := filepath.Glob("/proc/self/task/*/children")
+	var children []string
+	for _, task := range tasks {
+		content, _ := os.ReadFile(task)
+		for _, pid := range strings.Fields(string(content)) {
+			cmdline, _ := os.ReadFile("/proc/" + pid + "/cmdline")
+			if strings.Contains(string(cmdline), childArg) {
+				children = append(children, pid)
+			}
+		}
+	}
+	return children
+}
+
+// However many people ask at once, only so many calculations run at once, so together they can't take more than
+// so much memory. Each is the first the kernel kills should memory run out anyway.
+func TestRunLimitsConcurrency(t *testing.T) {
+	// A program that runs for a while, well within its steps
+	program := "x = 0\nfor i in range(400000):\n    x += i\nx"
+	var wg sync.WaitGroup
+	results := make([]Response, 6)
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := Run(context.Background(), Request{Code: program, Now: time.Now()})
+			if err != nil {
+				t.Error(err)
+			}
+			results[i] = resp
+		}()
+	}
+
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	most, scores := 0, map[string]string{}
+	for sampling := true; sampling; {
+		select {
+		case <-done:
+			sampling = false
+		case <-time.After(5 * time.Millisecond):
+			children := childrenRunning(t)
+			most = max(most, len(children))
+			for _, pid := range children {
+				if score, err := os.ReadFile("/proc/" + pid + "/oom_score_adj"); err == nil && len(score) > 0 {
+					scores[pid] = strings.TrimSpace(string(score))
+				}
+			}
+		}
+	}
+	for _, resp := range results {
+		if resp.Outcome != OutcomeOK || resp.Value != "79999800000" {
+			t.Errorf("a calculation gave %+v", resp)
+		}
+	}
+	t.Logf("at most %d calculations ran at once, with oom_score_adj %v", most, scores)
+	if most > MaxConcurrent || most == 0 {
+		t.Errorf("%d calculations ran at once, want at most %d", most, MaxConcurrent)
+	}
+	for pid, score := range scores {
+		// A child's score is 1000 once it has set it; one sampled just as it started may not have yet
+		if score != "1000" && score != "0" {
+			t.Errorf("child %s has oom_score_adj %s, want 1000", pid, score)
+		}
+	}
+	if !slices.Contains(slices.Collect(maps.Values(scores)), "1000") {
+		t.Errorf("no child had set its oom_score_adj to 1000: %v", scores)
+	}
+}
+
+// A calculation that waits too long for its turn isn't run, and says why
+func TestRunWhenBusy(t *testing.T) {
+	previous := maxWait
+	maxWait = 100 * time.Millisecond
+	for range MaxConcurrent {
+		slots <- struct{}{}
+	}
+	t.Cleanup(func() {
+		maxWait = previous
+		for range MaxConcurrent {
+			<-slots
+		}
+	})
+
+	resp, err := Run(context.Background(), Request{Code: "1 + 1", Now: time.Now()})
+	if err != nil || resp.Outcome != OutcomeBusy || !strings.Contains(resp.Error, "already running") {
+		t.Errorf("a calculation while others run gave %+v, %v", resp, err)
 	}
 }

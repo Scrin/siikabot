@@ -54,7 +54,7 @@ var CalculateToolDefinition = llm.ToolDefinition{
 
 func init() {
 	for _, outcome := range []string{calculate.OutcomeOK, calculate.OutcomeError, calculate.OutcomeStepLimit,
-		calculate.OutcomeMemoryLimit, calculate.OutcomeTimeLimit} {
+		calculate.OutcomeMemoryLimit, calculate.OutcomeTimeLimit, calculate.OutcomeBusy} {
 		metrics.InitializeCalculation(outcome)
 	}
 }
@@ -110,6 +110,8 @@ func handleCalculateToolCall(ctx context.Context, arguments string) (string, err
 		fmt.Fprintf(&sb, "The program was stopped: it may take at most %d million steps. Make it do less.", calculate.MaxSteps/1_000_000)
 	case calculate.OutcomeMemoryLimit, calculate.OutcomeTimeLimit:
 		sb.WriteString("The program was stopped: " + resp.Error + ". Make it do less.")
+	case calculate.OutcomeBusy:
+		sb.WriteString("The program wasn't run: " + resp.Error + ". Try again shortly, or answer without it.")
 	default:
 		sb.WriteString("The program failed:\n" + resp.Error)
 	}

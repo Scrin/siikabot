@@ -26,7 +26,17 @@ const (
 	Timeout = 10 * time.Second
 	// maxChildOutputBytes is the most read of what a child writes. A response is far less: its texts are cut.
 	maxChildOutputBytes = 256 << 10
+	// MaxConcurrent is how many children may run at once. Each may have MemoryLimit, so together they may have
+	// MaxConcurrent times it beyond the bot, however many people ask at once, in however many rooms.
+	MaxConcurrent = 2
 )
+
+// maxWait is how long a program waits for one of the others to finish, when as many as may run at once are
+// running. A variable so tests can shorten it.
+var maxWait = 15 * time.Second
+
+// slots holds a token for each child running
+var slots = make(chan struct{}, MaxConcurrent)
 
 // IsChild says whether this process was started to run a calculation. main checks it before anything else, and
 // so do the TestMains of the packages whose tests run calculations, since a child is the binary running them.
@@ -42,6 +52,9 @@ func RunChild() {
 		limit(syscall.RLIMIT_DATA, MemoryLimit)
 	}
 	limit(syscall.RLIMIT_CPU, cpuSeconds)
+	// Should the machine, or the bot's container, run out of memory anyway, the kernel kills a calculation rather
+	// than the bot. A process may raise its own score without privileges, and where it can't, the limits remain.
+	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("1000"), 0)
 
 	var req Request
 	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
@@ -85,6 +98,20 @@ func Run(ctx context.Context, req Request) (Response, error) {
 	input, err := json.Marshal(req)
 	if err != nil {
 		return Response{}, err
+	}
+
+	// Only so many children run at once. A program waits a while for its turn, which doesn't count against its
+	// own time.
+	wait := time.NewTimer(maxWait)
+	defer wait.Stop()
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-wait.C:
+		return Response{Outcome: OutcomeBusy, Error: fmt.Sprintf("%d calculations were already running, and none "+
+			"finished within %s", MaxConcurrent, maxWait)}, nil
+	case <-ctx.Done():
+		return Response{}, fmt.Errorf("the calculation was stopped while it waited for its turn: %w", ctx.Err())
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, Timeout)

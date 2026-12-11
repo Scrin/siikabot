@@ -41,6 +41,8 @@ const (
 	OutcomeStepLimit   = "step_limit"
 	OutcomeMemoryLimit = "memory_limit"
 	OutcomeTimeLimit   = "time_limit"
+	// OutcomeBusy is a program that wasn't run, because as many as may run at once already were for too long
+	OutcomeBusy = "busy"
 )
 
 const (
