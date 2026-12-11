@@ -5,6 +5,7 @@ BEGIN;
 --   date for today
 -- - get_time writes offsets with their minutes, and explains an unknown time zone instead of failing
 -- - get_github_issue is gone: the github tool reads issues and pull requests, with every comment, and much more
+-- - github_status is gone: service_status reads GitHub's and Cloudflare's status pages
 -- Stored turns hold calls and results in the old forms, so every room starts over, exactly as if !chat reset
 -- had been run everywhere. The tables that hang off chat_history go with it, since PostgreSQL won't truncate a
 -- table others reference on its own. Reminders, memories, the bot's memories of rooms, room_memory_progress

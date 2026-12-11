@@ -55,36 +55,6 @@ func TestWikipediaSummary(t *testing.T) {
 	}
 }
 
-func TestGitHubStatus(t *testing.T) {
-	useFakeInternet(t, map[string]http.HandlerFunc{
-		"www.githubstatus.com": func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch r.URL.Path {
-			case "/api/v2/summary.json":
-				fmt.Fprint(w, `{"page":{"name":"GitHub","url":"https://www.githubstatus.com","updated_at":"2026-11-20T10:00:00Z"},
-					"status":{"indicator":"minor","description":"Partially Degraded Service"},
-					"components":[{"name":"Git Operations","status":"operational"},{"name":"Actions","status":"degraded_performance"}],
-					"incidents":[{"name":"Delayed Actions runs","status":"investigating","impact":"minor","created_at":"2026-11-20T09:00:00Z",
-						"updated_at":"2026-11-20T09:30:00Z","shortlink":"https://stspg.io/x","incident_updates":[{"status":"investigating",
-						"body":"We are investigating delays.","created_at":"2026-11-20T09:30:00Z"}]}]}`)
-			case "/api/v2/incidents.json":
-				fmt.Fprint(w, `{"incidents":[{"name":"Earlier outage","status":"resolved","impact":"major","created_at":"2026-11-10T09:00:00Z",
-					"updated_at":"2026-11-10T11:00:00Z","shortlink":"https://stspg.io/y","incident_updates":[]}]}`)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		},
-	})
-
-	result := call(t, handleGitHubStatusToolCall, `{}`)
-	assertContains(t, result, "Partially Degraded Service", "Actions", "Delayed Actions runs", "We are investigating delays.",
-		"Degraded Performance")
-	if strings.Contains(result, "Earlier outage") {
-		t.Error("past incidents were shown without being asked for")
-	}
-	assertContains(t, call(t, handleGitHubStatusToolCall, `{"include_past_incidents":true}`), "Earlier outage")
-}
-
 func TestNewsHeadlines(t *testing.T) {
 	useFakeInternet(t, map[string]http.HandlerFunc{
 		"yle.fi": serve("application/rss+xml", `<?xml version="1.0"?><rss version="2.0"><channel><title>Yle Uutiset</title>
@@ -328,7 +298,8 @@ func TestTimeInAZoneWithAHalfHourOffset(t *testing.T) {
 // Statuspage's component statuses read as words, and one the tool doesn't know is shown as it came
 func TestFormatComponentStatus(t *testing.T) {
 	for status, want := range map[string]string{"operational": "Operational", "degraded_performance": "Degraded Performance",
-		"partial_outage": "Partial Outage", "major_outage": "Major Outage", "under_maintenance": "under_maintenance"} {
+		"partial_outage": "Partial Outage", "major_outage": "Major Outage", "under_maintenance": "Under Maintenance",
+		"in_progress": "In progress", "minor": "Minor", "some_new_status": "some_new_status"} {
 		if got := formatComponentStatus(status); got != want {
 			t.Errorf("formatComponentStatus(%q) = %q, want %q", status, got, want)
 		}

@@ -55,7 +55,7 @@ func newToolRegistry() *llm.ToolRegistry {
 	registry.RegisterTool(llmtools.FingridToolDefinition)
 	registry.RegisterTool(llmtools.WebToolDefinition)
 	registry.RegisterTool(llmtools.WhoisToolDefinition)
-	registry.RegisterTool(llmtools.GitHubStatusToolDefinition)
+	registry.RegisterTool(llmtools.ServiceStatusToolDefinition)
 	registry.RegisterTool(llmtools.DNSToolDefinition)
 	registry.RegisterTool(llmtools.ExchangeRatesToolDefinition)
 	registry.RegisterTool(llmtools.TimezoneToolDefinition)
