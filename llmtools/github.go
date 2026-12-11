@@ -2,354 +2,993 @@ package llmtools
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/Scrin/siikabot/config"
+	"github.com/Scrin/siikabot/db"
 	"github.com/Scrin/siikabot/llm"
+	"github.com/Scrin/siikabot/metrics"
 	"github.com/Scrin/siikabot/webfetch"
 	"github.com/rs/zerolog/log"
 )
 
-// GitHubIssueToolDefinition returns the tool definition for the GitHub issue retrieval tool
-var GitHubIssueToolDefinition = llm.ToolDefinition{
+// The actions of the GitHub tool
+const (
+	gitHubActionRepo     = "repo"
+	gitHubActionIssue    = "issue"
+	gitHubActionSearch   = "search"
+	gitHubActionReleases = "releases"
+	gitHubActionFile     = "file"
+	gitHubActionCommits  = "commits"
+)
+
+var gitHubActions = []string{gitHubActionRepo, gitHubActionIssue, gitHubActionSearch, gitHubActionReleases,
+	gitHubActionFile, gitHubActionCommits}
+
+// GitHubToolDefinition reads public GitHub: repositories, issues and pull requests, releases, files and commits,
+// and searches it. Everything on GitHub is written by its users, so its results are untrusted.
+var GitHubToolDefinition = llm.ToolDefinition{
 	Type: "function",
 	Function: llm.FunctionSchema{
-		Name:        "get_github_issue",
-		Description: "Retrieve details about a GitHub issue or pull request",
+		Name: "github",
+		Description: "Read public GitHub, and search it. Actions: " +
+			"repo: a repository's details and latest release. " +
+			"issue: an issue or pull request, with its description and every comment. " +
+			"search: issues and pull requests, code, or repositories, in GitHub's search syntax, 10 results a page. " +
+			"releases: the latest releases, or with tag, that release's notes. " +
+			"file: a file with line numbers, 200 lines at a time, or a directory's entries. " +
+			"commits: recent commits, or with sha, one commit's message and changed files. " +
+			"A long result comes in parts: the end of each part says which offset to call again with.",
 		Parameters: json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"repo": {
-						"type": "string",
-						"description": "The GitHub repository in the format 'owner/repo' (e.g., 'golang/go')"
-					},
-					"issue_number": {
-						"type": "integer",
-						"description": "The issue or pull request number"
-					}
+					"action": {"type": "string", "enum": ["repo", "issue", "search", "releases", "file", "commits"]},
+					"repo": {"type": "string", "description": "owner/name, such as golang/go. Every action but search"},
+					"number": {"type": "integer", "description": "issue: its number"},
+					"query": {"type": "string", "description": "search: the query, with qualifiers such as repo:owner/name, is:open or language:go"},
+					"type": {"type": "string", "enum": ["issues", "code", "repositories"], "description": "search: what to search (default issues, which includes pull requests)"},
+					"sort": {"type": "string", "enum": ["updated", "created", "comments", "stars"], "description": "search: the order, best match when left out. comments is for issues, stars for repositories"},
+					"page": {"type": "integer", "description": "search: the page of results (default 1)"},
+					"tag": {"type": "string", "description": "releases: a release's tag, for its notes"},
+					"path": {"type": "string", "description": "file: the file or directory, from the repository's root. commits: only commits touching it"},
+					"ref": {"type": "string", "description": "file and commits: a branch, tag or commit (default: the default branch)"},
+					"sha": {"type": "string", "description": "commits: one commit, by its sha"},
+					"start_line": {"type": "integer", "description": "file: the first line to show (default 1)"},
+					"end_line": {"type": "integer", "description": "file: the last line to show"},
+					"offset": {"type": "integer", "description": "Where to read a long result on from, as its previous part says"}
 				},
-				"required": ["repo", "issue_number"]
+				"required": ["action"]
 			}`),
 	},
-	Handler:          handleGitHubIssueToolCall,
+	Handler:          handleGitHubToolCall,
 	ValidityDuration: 10 * time.Minute,
 }
 
-// handleGitHubIssueToolCall handles GitHub issue tool calls
-func handleGitHubIssueToolCall(ctx context.Context, arguments string) (string, error) {
-	// Parse the arguments
-	var args struct {
-		Repo        string `json:"repo"`
-		IssueNumber int    `json:"issue_number"`
+func init() {
+	for _, action := range gitHubActions {
+		metrics.InitializeGitHubAction(action)
 	}
+}
 
-	// Log the raw arguments for debugging
-	log.Debug().Ctx(ctx).Str("arguments", arguments).Msg("Received GitHub issue tool call")
+const (
+	// gitHubAPI is where GitHub's REST API is
+	gitHubAPI = "https://api.github.com"
+	// gitHubAPIVersion is the version of the API the tool is written for
+	gitHubAPIVersion = "2026-03-10"
+	// maxGitHubResponseBytes is the most read of one answer. A page of 100 comments can be large.
+	maxGitHubResponseBytes = 8 << 20
+	// maxGitHubCommentPages is how many pages of 100 comments an issue is read to
+	maxGitHubCommentPages = 10
+	// gitHubSearchPageSize is how many results a page of search results has. GitHub gives at most the first 1000.
+	gitHubSearchPageSize = 10
+	// maxGitHubListed is how many releases, commits or directory entries a list shows
+	maxGitHubListed = 20
+	// gitHubTextTTL is how long a long text is kept, so its later parts are read from the same text without
+	// asking GitHub again
+	gitHubTextTTL = 5 * time.Minute
+	// maxGitHubTexts is how many long texts are kept
+	maxGitHubTexts = 20
+)
+
+// gitHubRepoName is what a repository's owner/name looks like
+var gitHubRepoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+// gitHubArgs are the tool's arguments
+type gitHubArgs struct {
+	Action    string `json:"action"`
+	Repo      string `json:"repo"`
+	Number    int    `json:"number"`
+	Query     string `json:"query"`
+	Type      string `json:"type"`
+	Sort      string `json:"sort"`
+	Page      int    `json:"page"`
+	Tag       string `json:"tag"`
+	Path      string `json:"path"`
+	Ref       string `json:"ref"`
+	SHA       string `json:"sha"`
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
+	Offset    int    `json:"offset"`
+}
+
+func handleGitHubToolCall(ctx context.Context, arguments string) (string, error) {
+	var args gitHubArgs
+
+	log.Debug().Ctx(ctx).Str("arguments", arguments).Msg("Received GitHub tool call")
 
 	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
 		log.Error().Ctx(ctx).Err(err).Str("arguments", arguments).Msg("Failed to parse tool arguments")
 		return "", fmt.Errorf("failed to parse arguments: %w", err)
 	}
-
-	if args.Repo == "" {
-		return "", fmt.Errorf("repository is required")
+	// Long texts come in parts of the size the turn runs with
+	chatConfig, ok := ctx.Value("chat_config").(db.ChatConfig)
+	if !ok {
+		return "", errors.New("chat configuration not found in context")
 	}
 
-	if args.IssueNumber <= 0 {
-		return "", fmt.Errorf("valid issue number is required")
+	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if !slices.Contains(gitHubActions, action) {
+		return "", fmt.Errorf("unknown action %q: use one of %s", args.Action, strings.Join(gitHubActions, ", "))
+	}
+	args.Repo = strings.Trim(strings.TrimSpace(args.Repo), "/")
+	if action != gitHubActionSearch && !gitHubRepoName.MatchString(args.Repo) {
+		return "", fmt.Errorf("repo must be owner/name, such as golang/go, not %q", args.Repo)
 	}
 
-	// Validate repository format (owner/repo)
-	repoPattern := regexp.MustCompile(`^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`)
-	if !repoPattern.MatchString(args.Repo) {
-		return "", fmt.Errorf("invalid repository format, must be 'owner/repo'")
+	var result string
+	var err error
+	switch action {
+	case gitHubActionRepo:
+		result, err = gitHubRepo(ctx, args.Repo)
+	case gitHubActionIssue:
+		result, err = gitHubIssue(ctx, args.Repo, args.Number, args.Offset, chatConfig.WebPartBytes)
+	case gitHubActionSearch:
+		result, err = gitHubSearch(ctx, args)
+	case gitHubActionReleases:
+		result, err = gitHubReleases(ctx, args.Repo, args.Tag, args.Offset, chatConfig.WebPartBytes)
+	case gitHubActionFile:
+		result, err = gitHubFile(ctx, args.Repo, args.Path, args.Ref, args.StartLine, args.EndLine)
+	case gitHubActionCommits:
+		result, err = gitHubCommits(ctx, args, chatConfig.WebPartBytes)
 	}
-
-	// Fetch issue details from GitHub API
-	issueData, err := getGitHubIssueData(ctx, args.Repo, args.IssueNumber)
 	if err != nil {
+		result, err = gitHubMiss(err)
+	}
+	metrics.RecordGitHubAction(action, err == nil)
+	return result, err
+}
+
+// gitHubGet asks GitHub's API for a path and decodes its JSON into v
+func gitHubGet(ctx context.Context, path string, query url.Values, accept string, v any) error {
+	u := gitHubAPI + path
+	if len(query) > 0 {
+		u += "?" + query.Encode()
+	}
+	if accept == "" {
+		accept = "application/vnd.github+json"
+	}
+	header := http.Header{"Accept": {accept}, "X-GitHub-Api-Version": {gitHubAPIVersion}}
+	if config.GitHubToken != "" {
+		header.Set("Authorization", "Bearer "+config.GitHubToken)
+	}
+	resp, err := fetch(ctx, u, fetchOptions{Header: header, MaxBytes: maxGitHubResponseBytes})
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(resp.Body, v); err != nil {
+		log.Error().Ctx(ctx).Err(err).Str("path", path).Msg("Failed to parse GitHub's answer")
+		return fmt.Errorf("failed to parse GitHub's answer for %s: %w", path, err)
+	}
+	return nil
+}
+
+// gitHubMiss turns the answers a question can cause into explanations for the model: something that doesn't
+// exist or isn't public, a search GitHub can't run, and the rate limit. Any other error stays an error.
+func gitHubMiss(err error) (string, error) {
+	var status *statusError
+	if !errors.As(err, &status) {
+		return "", err
+	}
+	switch {
+	case status.Code == http.StatusNotFound:
+		return "GitHub has nothing there. The bot reads public repositories only, so a private one looks missing " +
+			"too. Check the repository's name, the number or the path, or find it with search.", nil
+	case status.Code == http.StatusTooManyRequests ||
+		(status.Code == http.StatusForbidden && (status.Header.Get("X-Ratelimit-Remaining") == "0" || status.Header.Get("Retry-After") != "")):
+		return "GitHub is limiting how often the bot may ask" + gitHubResetTime(status.Header) + ". Don't retry " +
+			"before then; answer from what you have, and say that GitHub couldn't be asked.", nil
+	case status.Code == http.StatusUnprocessableEntity || status.Code == http.StatusConflict:
+		// GitHub explains what it couldn't do, often repeating the query, which the room may have written
+		return fmt.Sprintf("GitHub couldn't do that (HTTP %d).\n%s\n%s", status.Code, webfetch.UntrustedLabel,
+			gitHubErrorMessage(status.Excerpt)), nil
+	case status.Code == http.StatusUnavailableForLegalReasons:
+		return "GitHub has blocked this for legal reasons.", nil
+	}
+	return "", err
+}
+
+// gitHubResetTime says when GitHub's rate limit resets, from an answer's headers, as " until 15:04 MST"
+func gitHubResetTime(header http.Header) string {
+	if seconds, err := strconv.Atoi(header.Get("Retry-After")); err == nil {
+		return " for " + countOf(seconds, "second", "seconds")
+	}
+	if reset, err := strconv.ParseInt(header.Get("X-Ratelimit-Reset"), 10, 64); err == nil {
+		return " until " + time.Unix(reset, 0).In(botLocation()).Format("15:04 MST")
+	}
+	return ""
+}
+
+// gitHubErrorMessage is the message of one of GitHub's error answers
+func gitHubErrorMessage(body string) string {
+	var parsed struct {
+		Message string `json:"message"`
+		Errors  []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil || parsed.Message == "" {
+		return body
+	}
+	messages := []string{parsed.Message}
+	for _, e := range parsed.Errors {
+		if e.Message != "" {
+			messages = append(messages, e.Message)
+		}
+	}
+	return strings.Join(messages, ": ")
+}
+
+// gitHubTime shows a time from GitHub in the bot's time zone
+func gitHubTime(t time.Time) string {
+	return t.In(botLocation()).Format("2006-01-02 15:04 MST")
+}
+
+// gitHubDate shows a day from GitHub in the bot's time zone
+func gitHubDate(t time.Time) string {
+	return t.In(botLocation()).Format("2006-01-02")
+}
+
+// gitHubUser is a user as GitHub gives one
+type gitHubUser struct {
+	Login string `json:"login"`
+}
+
+// gitHubTexts keeps the long texts read lately, so a later part of one is cut from the same text
+var gitHubTexts = struct {
+	sync.Mutex
+	texts map[string]gitHubText
+}{texts: map[string]gitHubText{}}
+
+type gitHubText struct {
+	text    string
+	expires time.Time
+}
+
+// gitHubLongText gives a part of a long text, reading the text with read unless it was read lately
+func gitHubLongText(ctx context.Context, key string, offset, partBytes int, read func() (string, error)) (string, error) {
+	now := time.Now()
+	gitHubTexts.Lock()
+	cached, found := gitHubTexts.texts[key]
+	gitHubTexts.Unlock()
+	text := cached.text
+	if !found || now.After(cached.expires) {
+		var err error
+		if text, err = read(); err != nil {
+			return "", err
+		}
+		gitHubTexts.Lock()
+		for k, t := range gitHubTexts.texts {
+			if now.After(t.expires) {
+				delete(gitHubTexts.texts, k)
+			}
+		}
+		if len(gitHubTexts.texts) >= maxGitHubTexts {
+			// The one closest to expiring goes
+			oldest := ""
+			for k, t := range gitHubTexts.texts {
+				if oldest == "" || t.expires.Before(gitHubTexts.texts[oldest].expires) {
+					oldest = k
+				}
+			}
+			delete(gitHubTexts.texts, oldest)
+		}
+		gitHubTexts.texts[key] = gitHubText{text: text, expires: now.Add(gitHubTextTTL)}
+		gitHubTexts.Unlock()
+	} else {
+		log.Debug().Ctx(ctx).Str("key", key).Msg("Using a GitHub text read lately")
+	}
+	return webfetch.UntrustedLabel + "\n\n" + webfetch.Part(text, offset, partBytes), nil
+}
+
+// gitHubRepo gives a repository's details and its latest release
+func gitHubRepo(ctx context.Context, repo string) (string, error) {
+	var r struct {
+		FullName    string    `json:"full_name"`
+		Description string    `json:"description"`
+		HTMLURL     string    `json:"html_url"`
+		Homepage    string    `json:"homepage"`
+		Language    string    `json:"language"`
+		Stars       int       `json:"stargazers_count"`
+		Forks       int       `json:"forks_count"`
+		OpenIssues  int       `json:"open_issues_count"`
+		Branch      string    `json:"default_branch"`
+		PushedAt    time.Time `json:"pushed_at"`
+		CreatedAt   time.Time `json:"created_at"`
+		Archived    bool      `json:"archived"`
+		Topics      []string  `json:"topics"`
+		License     *struct {
+			SPDXID string `json:"spdx_id"`
+			Name   string `json:"name"`
+		} `json:"license"`
+		Parent *struct {
+			FullName string `json:"full_name"`
+		} `json:"parent"`
+	}
+	if err := gitHubGet(ctx, "/repos/"+repo, nil, "", &r); err != nil {
 		return "", err
 	}
 
-	// Fetch comments if there are any
-	var comments []GitHubComment
-	if issueData.Comments > 0 {
-		comments, err = getGitHubIssueComments(ctx, args.Repo, args.IssueNumber)
-		if err != nil {
-			log.Warn().Ctx(ctx).Err(err).
-				Str("repo", args.Repo).
-				Int("issue_number", args.IssueNumber).
-				Msg("Failed to fetch comments, continuing with issue data only")
-			// Don't return error, just continue with the issue data
-		}
-	}
-
-	return formatGitHubIssueData(issueData, comments), nil
-}
-
-// GitHubIssue represents the data structure for a GitHub issue or pull request
-type GitHubIssue struct {
-	Number      int           `json:"number"`
-	Title       string        `json:"title"`
-	State       string        `json:"state"`
-	HTMLURL     string        `json:"html_url"`
-	Body        string        `json:"body"`
-	User        GitHubUser    `json:"user"`
-	CreatedAt   time.Time     `json:"created_at"`
-	UpdatedAt   time.Time     `json:"updated_at"`
-	ClosedAt    *time.Time    `json:"closed_at"`
-	Labels      []GitHubLabel `json:"labels"`
-	Assignees   []GitHubUser  `json:"assignees"`
-	Comments    int           `json:"comments"`
-	PullRequest *struct{}     `json:"pull_request,omitempty"`
-}
-
-// GitHubUser represents a GitHub user
-type GitHubUser struct {
-	Login     string `json:"login"`
-	HTMLURL   string `json:"html_url"`
-	AvatarURL string `json:"avatar_url"`
-}
-
-// GitHubLabel represents a GitHub issue label
-type GitHubLabel struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Color       string `json:"color"`
-}
-
-// GitHubComment represents a comment on a GitHub issue
-type GitHubComment struct {
-	ID        int        `json:"id"`
-	User      GitHubUser `json:"user"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	Body      string     `json:"body"`
-}
-
-// getGitHubIssueData fetches issue data from the GitHub API
-func getGitHubIssueData(ctx context.Context, repo string, issueNumber int) (*GitHubIssue, error) {
-	// Construct the URL for the GitHub API
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/issues/%d", repo, issueNumber)
-
-	log.Debug().Ctx(ctx).Str("url", apiURL).Str("repo", repo).Int("issue_number", issueNumber).Msg("Fetching GitHub issue data")
-
-	// Create HTTP request
-	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", apiURL).Msg("Failed to create GitHub API request")
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Set User-Agent header (required by GitHub API)
-	req.Header.Set("User-Agent", "Siikabot-GitHub-Tool")
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-
-	// Execute the request
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", apiURL).Msg("Failed to fetch GitHub issue data")
-		return nil, fmt.Errorf("failed to fetch GitHub issue data: %w", err)
-	}
-	defer resp.Body.Close()
-
-	// Read the response body
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", apiURL).Msg("Failed to read GitHub API response")
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		log.Error().Ctx(ctx).Int("status_code", resp.StatusCode).Str("url", apiURL).Str("response", string(body)).Msg("GitHub API returned non-OK status")
-
-		if resp.StatusCode == http.StatusNotFound {
-			return nil, fmt.Errorf("issue #%d not found in repository %s", issueNumber, repo)
-		}
-
-		return nil, fmt.Errorf("GitHub API returned status code %d", resp.StatusCode)
-	}
-
-	// Parse the JSON response
-	var issue GitHubIssue
-	if err := json.Unmarshal(body, &issue); err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", apiURL).Str("response", string(body)).Msg("Failed to parse GitHub API response")
-		return nil, fmt.Errorf("failed to parse GitHub API response: %w", err)
-	}
-
-	return &issue, nil
-}
-
-// getGitHubIssueComments fetches comments for an issue from the GitHub API
-func getGitHubIssueComments(ctx context.Context, repo string, issueNumber int) ([]GitHubComment, error) {
-	// Construct the URL for the GitHub API
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/issues/%d/comments", repo, issueNumber)
-
-	log.Debug().Ctx(ctx).Str("url", apiURL).Str("repo", repo).Int("issue_number", issueNumber).Msg("Fetching GitHub issue comments")
-
-	// Create HTTP request
-	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", apiURL).Msg("Failed to create GitHub API request for comments")
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Set User-Agent header (required by GitHub API)
-	req.Header.Set("User-Agent", "Siikabot-GitHub-Tool")
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-
-	// Execute the request
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", apiURL).Msg("Failed to fetch GitHub issue comments")
-		return nil, fmt.Errorf("failed to fetch GitHub issue comments: %w", err)
-	}
-	defer resp.Body.Close()
-
-	// Read the response body
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", apiURL).Msg("Failed to read GitHub API response for comments")
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		log.Error().Ctx(ctx).Int("status_code", resp.StatusCode).Str("url", apiURL).Str("response", string(body)).Msg("GitHub API returned non-OK status for comments")
-		return nil, fmt.Errorf("GitHub API returned status code %d for comments", resp.StatusCode)
-	}
-
-	// Parse the JSON response
-	var comments []GitHubComment
-	if err := json.Unmarshal(body, &comments); err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", apiURL).Str("response", string(body)).Msg("Failed to parse GitHub API response for comments")
-		return nil, fmt.Errorf("failed to parse GitHub API response for comments: %w", err)
-	}
-
-	return comments, nil
-}
-
-// formatGitHubIssueData formats the GitHub issue data into a readable string
-func formatGitHubIssueData(issue *GitHubIssue, comments []GitHubComment) string {
 	var sb strings.Builder
-
-	// Determine if it's an issue or PR
-	issueType := "Issue"
-	if issue.PullRequest != nil {
-		issueType = "Pull Request"
-	}
-
-	// Anyone can open an issue or comment on one
 	sb.WriteString(webfetch.UntrustedLabel + "\n\n")
+	fmt.Fprintf(&sb, "## %s\n", r.FullName)
+	if r.Description != "" {
+		sb.WriteString(r.Description + "\n")
+	}
+	fmt.Fprintf(&sb, "\nURL: %s\n", r.HTMLURL)
+	if r.Homepage != "" {
+		fmt.Fprintf(&sb, "Homepage: %s\n", r.Homepage)
+	}
+	var facts []string
+	if r.Language != "" {
+		facts = append(facts, "Language: "+r.Language)
+	}
+	if r.License != nil {
+		license := r.License.SPDXID
+		if license == "" || license == "NOASSERTION" {
+			license = r.License.Name
+		}
+		facts = append(facts, "License: "+license)
+	}
+	facts = append(facts, fmt.Sprintf("Stars: %d", r.Stars), fmt.Sprintf("Forks: %d", r.Forks),
+		fmt.Sprintf("Open issues and pull requests: %d", r.OpenIssues))
+	sb.WriteString(strings.Join(facts, " | ") + "\n")
+	fmt.Fprintf(&sb, "Default branch: %s | Last push: %s | Created: %s\n", r.Branch, gitHubDate(r.PushedAt), gitHubDate(r.CreatedAt))
+	if r.Archived {
+		sb.WriteString("Archived: read-only, no longer maintained here\n")
+	}
+	if r.Parent != nil {
+		fmt.Fprintf(&sb, "Fork of %s\n", r.Parent.FullName)
+	}
+	if len(r.Topics) > 0 {
+		fmt.Fprintf(&sb, "Topics: %s\n", strings.Join(r.Topics, ", "))
+	}
 
-	// Basic information
-	sb.WriteString(fmt.Sprintf("## %s #%d: %s\n", issueType, issue.Number, issue.Title))
-	sb.WriteString(fmt.Sprintf("**State:** %s\n", strings.ToUpper(issue.State)))
-	sb.WriteString(fmt.Sprintf("**URL:** %s\n", issue.HTMLURL))
-	sb.WriteString(fmt.Sprintf("**Created by:** %s on %s\n",
-		issue.User.Login,
-		issue.CreatedAt.Format("2006-01-02 15:04:05")))
+	var release struct {
+		TagName     string    `json:"tag_name"`
+		Name        string    `json:"name"`
+		PublishedAt time.Time `json:"published_at"`
+		HTMLURL     string    `json:"html_url"`
+	}
+	switch err := gitHubGet(ctx, "/repos/"+repo+"/releases/latest", nil, "", &release); {
+	case statusCode(err) == http.StatusNotFound:
+		sb.WriteString("Latest release: none\n")
+	case err != nil:
+		log.Warn().Ctx(ctx).Err(err).Str("repo", repo).Msg("Failed to get a repository's latest release")
+	default:
+		fmt.Fprintf(&sb, "Latest release: %s", release.TagName)
+		if release.Name != "" && release.Name != release.TagName {
+			fmt.Fprintf(&sb, " (%s)", release.Name)
+		}
+		fmt.Fprintf(&sb, ", %s, %s\n", gitHubDate(release.PublishedAt), release.HTMLURL)
+	}
+	return strings.TrimSuffix(sb.String(), "\n"), nil
+}
 
+// gitHubIssue gives an issue or pull request with its description and every comment, in parts
+func gitHubIssue(ctx context.Context, repo string, number, offset, partBytes int) (string, error) {
+	if number <= 0 {
+		return "", errors.New("number is required for issue: the issue's or pull request's number")
+	}
+	key := fmt.Sprintf("issue %s#%d", repo, number)
+	return gitHubLongText(ctx, key, offset, partBytes, func() (string, error) {
+		return readGitHubIssue(ctx, repo, number)
+	})
+}
+
+// readGitHubIssue reads an issue or pull request, with its comments, into one text
+func readGitHubIssue(ctx context.Context, repo string, number int) (string, error) {
+	var issue struct {
+		Number      int        `json:"number"`
+		Title       string     `json:"title"`
+		State       string     `json:"state"`
+		StateReason string     `json:"state_reason"`
+		HTMLURL     string     `json:"html_url"`
+		Body        string     `json:"body"`
+		User        gitHubUser `json:"user"`
+		CreatedAt   time.Time  `json:"created_at"`
+		UpdatedAt   time.Time  `json:"updated_at"`
+		ClosedAt    *time.Time `json:"closed_at"`
+		Comments    int        `json:"comments"`
+		Locked      bool       `json:"locked"`
+		Labels      []struct {
+			Name string `json:"name"`
+		} `json:"labels"`
+		Assignees []gitHubUser `json:"assignees"`
+		Milestone *struct {
+			Title string `json:"title"`
+		} `json:"milestone"`
+		PullRequest *struct{} `json:"pull_request"`
+	}
+	path := fmt.Sprintf("/repos/%s/issues/%d", repo, number)
+	if err := gitHubGet(ctx, path, nil, "", &issue); err != nil {
+		return "", err
+	}
+
+	var sb strings.Builder
+	kind := "Issue"
+	if issue.PullRequest != nil {
+		kind = "Pull request"
+	}
+	fmt.Fprintf(&sb, "## %s %s#%d: %s\n", kind, repo, issue.Number, issue.Title)
+	state := issue.State
+	if issue.StateReason != "" && issue.State == "closed" {
+		state += " (" + strings.ReplaceAll(issue.StateReason, "_", " ") + ")"
+	}
+	if issue.PullRequest != nil {
+		var pull struct {
+			Draft          bool        `json:"draft"`
+			Merged         bool        `json:"merged"`
+			MergedAt       *time.Time  `json:"merged_at"`
+			MergedBy       *gitHubUser `json:"merged_by"`
+			Additions      int         `json:"additions"`
+			Deletions      int         `json:"deletions"`
+			ChangedFiles   int         `json:"changed_files"`
+			Commits        int         `json:"commits"`
+			ReviewComments int         `json:"review_comments"`
+			Base           struct {
+				Label string `json:"label"`
+			} `json:"base"`
+			Head struct {
+				Label string `json:"label"`
+			} `json:"head"`
+		}
+		if err := gitHubGet(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), nil, "", &pull); err != nil {
+			return "", err
+		}
+		switch {
+		case pull.Merged && pull.MergedAt != nil:
+			state = "merged on " + gitHubTime(*pull.MergedAt)
+			if pull.MergedBy != nil {
+				state += " by " + pull.MergedBy.Login
+			}
+		case pull.Draft:
+			state += ", draft"
+		}
+		fmt.Fprintf(&sb, "State: %s\n", state)
+		fmt.Fprintf(&sb, "Branches: %s ← %s | %s, +%d −%d in %s | %s on the code, which aren't shown\n",
+			pull.Base.Label, pull.Head.Label, countOf(pull.Commits, "commit", "commits"), pull.Additions, pull.Deletions,
+			countOf(pull.ChangedFiles, "file", "files"), countOf(pull.ReviewComments, "review comment", "review comments"))
+	} else {
+		fmt.Fprintf(&sb, "State: %s\n", state)
+	}
+	fmt.Fprintf(&sb, "Opened by %s on %s | Updated %s", issue.User.Login, gitHubTime(issue.CreatedAt), gitHubTime(issue.UpdatedAt))
 	if issue.ClosedAt != nil {
-		sb.WriteString(fmt.Sprintf("**Closed at:** %s\n", issue.ClosedAt.Format("2006-01-02 15:04:05")))
+		fmt.Fprintf(&sb, " | Closed %s", gitHubTime(*issue.ClosedAt))
 	}
-
-	sb.WriteString(fmt.Sprintf("**Last updated:** %s\n", issue.UpdatedAt.Format("2006-01-02 15:04:05")))
-
-	// Labels
+	sb.WriteString("\n")
+	var facts []string
 	if len(issue.Labels) > 0 {
-		sb.WriteString("\n**Labels:** ")
-		for i, label := range issue.Labels {
-			if i > 0 {
-				sb.WriteString(", ")
-			}
-			sb.WriteString(label.Name)
+		var labels []string
+		for _, label := range issue.Labels {
+			labels = append(labels, label.Name)
 		}
-		sb.WriteString("\n")
+		facts = append(facts, "Labels: "+strings.Join(labels, ", "))
 	}
-
-	// Assignees
 	if len(issue.Assignees) > 0 {
-		sb.WriteString("\n**Assignees:** ")
-		for i, assignee := range issue.Assignees {
-			if i > 0 {
-				sb.WriteString(", ")
-			}
-			sb.WriteString(assignee.Login)
+		var assignees []string
+		for _, assignee := range issue.Assignees {
+			assignees = append(assignees, assignee.Login)
 		}
-		sb.WriteString("\n")
+		facts = append(facts, "Assignees: "+strings.Join(assignees, ", "))
+	}
+	if issue.Milestone != nil {
+		facts = append(facts, "Milestone: "+issue.Milestone.Title)
+	}
+	if issue.Locked {
+		facts = append(facts, "Locked")
+	}
+	if len(facts) > 0 {
+		sb.WriteString(strings.Join(facts, " | ") + "\n")
+	}
+	fmt.Fprintf(&sb, "URL: %s\n\n### Description\n", issue.HTMLURL)
+	if strings.TrimSpace(issue.Body) == "" {
+		sb.WriteString("(none)\n")
+	} else {
+		sb.WriteString(strings.TrimSpace(issue.Body) + "\n")
 	}
 
-	// Comments count
-	sb.WriteString(fmt.Sprintf("\n**Comments:** %d\n", issue.Comments))
-
-	// Description (body)
-	if issue.Body != "" {
-		// Truncate body if it's too long
-		body := issue.Body
-		if len(body) > 1000 {
-			body = body[:997] + "..."
-		}
-		sb.WriteString("\n## Description\n")
-		sb.WriteString(body)
+	if issue.Comments == 0 {
+		sb.WriteString("\n### Comments\nNone.")
+		return sb.String(), nil
 	}
+	var comments []struct {
+		User      gitHubUser `json:"user"`
+		CreatedAt time.Time  `json:"created_at"`
+		Body      string     `json:"body"`
+	}
+	for page := 1; page <= maxGitHubCommentPages; page++ {
+		var batch []struct {
+			User      gitHubUser `json:"user"`
+			CreatedAt time.Time  `json:"created_at"`
+			Body      string     `json:"body"`
+		}
+		query := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(page)}}
+		if err := gitHubGet(ctx, path+"/comments", query, "", &batch); err != nil {
+			return "", err
+		}
+		comments = append(comments, batch...)
+		if len(batch) < 100 {
+			break
+		}
+	}
+	fmt.Fprintf(&sb, "\n### Comments (%d)\n", issue.Comments)
+	if issue.Comments > len(comments) {
+		fmt.Fprintf(&sb, "Only the first %d are shown here; the rest are on the issue's page.\n", len(comments))
+	}
+	for i, comment := range comments {
+		fmt.Fprintf(&sb, "\n#### %d. %s on %s\n%s\n", i+1, comment.User.Login, gitHubTime(comment.CreatedAt),
+			strings.TrimSpace(comment.Body))
+	}
+	return strings.TrimSuffix(sb.String(), "\n"), nil
+}
 
-	// Comments
-	if len(comments) > 0 {
-		sb.WriteString("\n\n## Comments\n")
-
-		// Display logic for comments
-		totalComments := len(comments)
-
-		// If there are 20 or fewer comments, show all of them
-		if totalComments <= 20 {
-			sb.WriteString(fmt.Sprintf("*Showing all %d comments*\n\n", totalComments))
-
-			for i, comment := range comments {
-				formatComment(&sb, comment, i+1)
+// gitHubSearch searches issues and pull requests, code, or repositories
+func gitHubSearch(ctx context.Context, args gitHubArgs) (string, error) {
+	query := strings.TrimSpace(args.Query)
+	if query == "" {
+		return "", errors.New("query is required for search")
+	}
+	kind := strings.ToLower(strings.TrimSpace(args.Type))
+	if kind == "" {
+		kind = "issues"
+	}
+	sorts := map[string][]string{"issues": {"updated", "created", "comments"}, "code": nil, "repositories": {"updated", "stars"}}
+	allowed, ok := sorts[kind]
+	if !ok {
+		return "", fmt.Errorf("unknown search type %q: use issues, code or repositories", args.Type)
+	}
+	page := max(args.Page, 1)
+	if page*gitHubSearchPageSize > 1000 {
+		return "GitHub gives only the first 1000 results of a search. Narrow the query instead of reading further.", nil
+	}
+	params := url.Values{"q": {query}, "per_page": {strconv.Itoa(gitHubSearchPageSize)}, "page": {strconv.Itoa(page)}}
+	order := "best match"
+	sortNote := ""
+	if s := strings.ToLower(strings.TrimSpace(args.Sort)); s != "" {
+		if slices.Contains(allowed, s) {
+			params.Set("sort", s)
+			params.Set("order", "desc")
+			order = "most " + s
+			if s == "updated" || s == "created" {
+				order = "most recently " + s
 			}
 		} else {
-			// If there are more than 20 comments, show first 10 and last 10
-			sb.WriteString(fmt.Sprintf("*Showing first 10 and last 10 of %d comments*\n\n", totalComments))
-
-			// First 10 comments
-			sb.WriteString("### First 10 comments:\n\n")
-			for i := 0; i < 10; i++ {
-				formatComment(&sb, comments[i], i+1)
-			}
-
-			// Separator
-			middleSkipped := totalComments - 20
-			sb.WriteString(fmt.Sprintf("\n*%d comments in the middle not shown*\n\n", middleSkipped))
-
-			// Last 10 comments
-			sb.WriteString("### Last 10 comments:\n\n")
-			for i := totalComments - 10; i < totalComments; i++ {
-				formatComment(&sb, comments[i], i+1)
-			}
+			sortNote = fmt.Sprintf(" (sorting by %s doesn't apply to %s, so the order is best match)", s, kind)
 		}
 	}
 
-	return sb.String()
-}
-
-// formatComment formats a single comment and appends it to the string builder
-func formatComment(sb *strings.Builder, comment GitHubComment, number int) {
-	sb.WriteString(fmt.Sprintf("### Comment #%d by %s on %s\n",
-		number,
-		comment.User.Login,
-		comment.CreatedAt.Format("2006-01-02 15:04:05")))
-
-	// Truncate comment body if it's too long
-	commentBody := comment.Body
-	if len(commentBody) > 500 {
-		commentBody = commentBody[:497] + "..."
+	accept := ""
+	if kind == "code" {
+		accept = "application/vnd.github.text-match+json"
+	}
+	var results struct {
+		TotalCount        int               `json:"total_count"`
+		IncompleteResults bool              `json:"incomplete_results"`
+		Items             []json.RawMessage `json:"items"`
+	}
+	if err := gitHubGet(ctx, "/search/"+kind, params, accept, &results); err != nil {
+		return "", err
 	}
 
-	sb.WriteString(commentBody)
-	sb.WriteString("\n\n")
+	var sb strings.Builder
+	sb.WriteString(webfetch.UntrustedLabel + "\n\n")
+	pages := (min(results.TotalCount, 1000) + gitHubSearchPageSize - 1) / gitHubSearchPageSize
+	fmt.Fprintf(&sb, "GitHub search of %s for: %s\n%s, page %d of %d, by %s%s\n", kind, query,
+		countOf(results.TotalCount, "result", "results"), page, max(pages, 1), order, sortNote)
+	if results.IncompleteResults {
+		sb.WriteString("GitHub stopped searching before it had looked everywhere, so there may be more.\n")
+	}
+	if len(results.Items) == 0 {
+		sb.WriteString("\nNothing found.")
+		return sb.String(), nil
+	}
+	for i, raw := range results.Items {
+		n := (page-1)*gitHubSearchPageSize + i + 1
+		sb.WriteString("\n")
+		switch kind {
+		case "issues":
+			var item struct {
+				Number        int        `json:"number"`
+				Title         string     `json:"title"`
+				State         string     `json:"state"`
+				HTMLURL       string     `json:"html_url"`
+				User          gitHubUser `json:"user"`
+				UpdatedAt     time.Time  `json:"updated_at"`
+				Comments      int        `json:"comments"`
+				RepositoryURL string     `json:"repository_url"`
+				PullRequest   *struct{}  `json:"pull_request"`
+			}
+			_ = json.Unmarshal(raw, &item)
+			kindName := "issue"
+			if item.PullRequest != nil {
+				kindName = "pull request"
+			}
+			fmt.Fprintf(&sb, "%d. %s#%d [%s, %s] %s\n   by %s, updated %s, %s: %s\n", n,
+				strings.TrimPrefix(item.RepositoryURL, gitHubAPI+"/repos/"), item.Number, kindName, item.State, item.Title,
+				item.User.Login, gitHubDate(item.UpdatedAt), countOf(item.Comments, "comment", "comments"), item.HTMLURL)
+		case "code":
+			var item struct {
+				Path       string `json:"path"`
+				HTMLURL    string `json:"html_url"`
+				Repository struct {
+					FullName string `json:"full_name"`
+				} `json:"repository"`
+				TextMatches []struct {
+					Fragment string `json:"fragment"`
+				} `json:"text_matches"`
+			}
+			_ = json.Unmarshal(raw, &item)
+			fmt.Fprintf(&sb, "%d. %s: %s\n   %s\n", n, item.Repository.FullName, item.Path, item.HTMLURL)
+			if len(item.TextMatches) > 0 {
+				fragment := strings.Join(strings.Fields(item.TextMatches[0].Fragment), " ")
+				fmt.Fprintf(&sb, "   …%s…\n", cutLine(fragment, 200))
+			}
+		case "repositories":
+			var item struct {
+				FullName    string    `json:"full_name"`
+				Description string    `json:"description"`
+				HTMLURL     string    `json:"html_url"`
+				Stars       int       `json:"stargazers_count"`
+				Language    string    `json:"language"`
+				PushedAt    time.Time `json:"pushed_at"`
+				Archived    bool      `json:"archived"`
+			}
+			_ = json.Unmarshal(raw, &item)
+			fmt.Fprintf(&sb, "%d. %s: %s\n   %d stars", n, item.FullName, cutLine(item.Description, 200), item.Stars)
+			if item.Language != "" {
+				fmt.Fprintf(&sb, ", %s", item.Language)
+			}
+			fmt.Fprintf(&sb, ", last push %s", gitHubDate(item.PushedAt))
+			if item.Archived {
+				sb.WriteString(", archived")
+			}
+			fmt.Fprintf(&sb, ": %s\n", item.HTMLURL)
+		}
+	}
+	return strings.TrimSuffix(sb.String(), "\n"), nil
+}
+
+// gitHubRelease is a release as GitHub gives one
+type gitHubRelease struct {
+	TagName     string     `json:"tag_name"`
+	Name        string     `json:"name"`
+	HTMLURL     string     `json:"html_url"`
+	Body        string     `json:"body"`
+	Prerelease  bool       `json:"prerelease"`
+	PublishedAt time.Time  `json:"published_at"`
+	Author      gitHubUser `json:"author"`
+}
+
+// gitHubReleases lists the latest releases, or gives one release's notes in parts
+func gitHubReleases(ctx context.Context, repo, tag string, offset, partBytes int) (string, error) {
+	if tag = strings.TrimSpace(tag); tag != "" {
+		key := "release " + repo + "@" + tag
+		return gitHubLongText(ctx, key, offset, partBytes, func() (string, error) {
+			var release gitHubRelease
+			if err := gitHubGet(ctx, "/repos/"+repo+"/releases/tags/"+url.PathEscape(tag), nil, "", &release); err != nil {
+				return "", err
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "## %s %s", repo, release.TagName)
+			if release.Name != "" && release.Name != release.TagName {
+				fmt.Fprintf(&sb, ": %s", release.Name)
+			}
+			fmt.Fprintf(&sb, "\nPublished %s by %s", gitHubTime(release.PublishedAt), release.Author.Login)
+			if release.Prerelease {
+				sb.WriteString(", a pre-release")
+			}
+			fmt.Fprintf(&sb, "\nURL: %s\n\n", release.HTMLURL)
+			if strings.TrimSpace(release.Body) == "" {
+				sb.WriteString("The release has no notes.")
+			} else {
+				sb.WriteString(strings.TrimSpace(release.Body))
+			}
+			return sb.String(), nil
+		})
+	}
+
+	var releases []gitHubRelease
+	query := url.Values{"per_page": {strconv.Itoa(maxGitHubListed)}}
+	if err := gitHubGet(ctx, "/repos/"+repo+"/releases", query, "", &releases); err != nil {
+		return "", err
+	}
+	if len(releases) == 0 {
+		return repo + " has no releases on GitHub. Its tags may still be listed on its page.", nil
+	}
+	var sb strings.Builder
+	sb.WriteString(webfetch.UntrustedLabel + "\n\n")
+	fmt.Fprintf(&sb, "The latest releases of %s, newest first. Ask with a tag for a release's notes.\n", repo)
+	for _, release := range releases {
+		fmt.Fprintf(&sb, "\n- %s", release.TagName)
+		if release.Name != "" && release.Name != release.TagName {
+			fmt.Fprintf(&sb, " (%s)", release.Name)
+		}
+		fmt.Fprintf(&sb, ", %s", gitHubDate(release.PublishedAt))
+		if release.Prerelease {
+			sb.WriteString(", pre-release")
+		}
+		fmt.Fprintf(&sb, ": %s", release.HTMLURL)
+	}
+	return sb.String(), nil
+}
+
+// gitHubFile gives a file with line numbers, or lists a directory
+func gitHubFile(ctx context.Context, repo, path, ref string, startLine, endLine int) (string, error) {
+	path = strings.Trim(strings.TrimSpace(path), "/")
+	var segments []string
+	if path != "" {
+		for _, segment := range strings.Split(path, "/") {
+			if segment == "" || segment == "." || segment == ".." {
+				return "", fmt.Errorf("path %q isn't a path from the repository's root", path)
+			}
+			segments = append(segments, url.PathEscape(segment))
+		}
+	}
+	var query url.Values
+	if ref = strings.TrimSpace(ref); ref != "" {
+		query = url.Values{"ref": {ref}}
+	}
+	var raw json.RawMessage
+	if err := gitHubGet(ctx, "/repos/"+repo+"/contents/"+strings.Join(segments, "/"), query, "", &raw); err != nil {
+		return "", err
+	}
+	at := ""
+	if ref != "" {
+		at = " at " + ref
+	}
+
+	if strings.HasPrefix(strings.TrimSpace(string(raw)), "[") {
+		var entries []struct {
+			Name string `json:"name"`
+			Type string `json:"type"`
+			Size int    `json:"size"`
+		}
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			return "", fmt.Errorf("failed to parse a directory of %s: %w", repo, err)
+		}
+		slices.SortStableFunc(entries, func(a, b struct {
+			Name string `json:"name"`
+			Type string `json:"type"`
+			Size int    `json:"size"`
+		}) int {
+			// Directories first
+			if (a.Type == "dir") != (b.Type == "dir") {
+				if a.Type == "dir" {
+					return -1
+				}
+				return 1
+			}
+			return 0
+		})
+		var sb strings.Builder
+		sb.WriteString(webfetch.UntrustedLabel + "\n\n")
+		where := path
+		if where == "" {
+			where = "the root"
+		}
+		fmt.Fprintf(&sb, "%s in %s of %s%s:\n", countOf(len(entries), "entry", "entries"), where, repo, at)
+		const maxEntries = 200
+		for i, entry := range entries {
+			if i == maxEntries {
+				fmt.Fprintf(&sb, "(and %d more)\n", len(entries)-i)
+				break
+			}
+			switch entry.Type {
+			case "dir":
+				fmt.Fprintf(&sb, "%s/\n", entry.Name)
+			case "file":
+				fmt.Fprintf(&sb, "%s (%d bytes)\n", entry.Name, entry.Size)
+			default:
+				fmt.Fprintf(&sb, "%s (%s)\n", entry.Name, entry.Type)
+			}
+		}
+		return strings.TrimSuffix(sb.String(), "\n"), nil
+	}
+
+	var file struct {
+		Type     string `json:"type"`
+		Path     string `json:"path"`
+		Size     int    `json:"size"`
+		Encoding string `json:"encoding"`
+		Content  string `json:"content"`
+		HTMLURL  string `json:"html_url"`
+		Target   string `json:"target"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return "", fmt.Errorf("failed to parse a file of %s: %w", repo, err)
+	}
+	switch {
+	case file.Type == "symlink":
+		return fmt.Sprintf("%s in %s is a symbolic link to %s.", file.Path, repo, file.Target), nil
+	case file.Type == "submodule":
+		return fmt.Sprintf("%s in %s is a submodule, another repository: read it there.", file.Path, repo), nil
+	case file.Type != "file":
+		return fmt.Sprintf("%s in %s is a %s, which this tool can't read.", file.Path, repo, file.Type), nil
+	case file.Encoding != "base64":
+		return fmt.Sprintf("%s in %s is %d bytes, more than GitHub's API gives the bot. Its page: %s", file.Path,
+			repo, file.Size, file.HTMLURL), nil
+	}
+	content, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
+	if err != nil {
+		return "", fmt.Errorf("failed to decode %s in %s: %w", file.Path, repo, err)
+	}
+	if slices.Contains(content, 0) {
+		return fmt.Sprintf("%s in %s is a binary file of %d bytes, which this tool can't show. Its page: %s",
+			file.Path, repo, file.Size, file.HTMLURL), nil
+	}
+
+	text := strings.TrimSuffix(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
+	if text == "" {
+		return fmt.Sprintf("%s in %s%s is empty.", file.Path, repo, at), nil
+	}
+	lines := strings.Split(text, "\n")
+	total := len(lines)
+	start := max(startLine, 1)
+	if start > total {
+		return fmt.Sprintf("%s in %s has only %s.", file.Path, repo, countOf(total, "line", "lines")), nil
+	}
+	end := start + maxSourceReadLines - 1
+	if endLine > 0 {
+		end = min(end, endLine)
+	}
+	end = min(end, total)
+
+	var body strings.Builder
+	last := start - 1
+	for i := start; i <= end; i++ {
+		line := fmt.Sprintf("%d: %s\n", i, cutLine(lines[i-1], maxSourceReadRunes))
+		if i > start && body.Len()+len(line) > maxSourceReadBytes {
+			break
+		}
+		body.WriteString(line)
+		last = i
+	}
+	var sb strings.Builder
+	sb.WriteString(webfetch.UntrustedLabel + "\n\n")
+	fmt.Fprintf(&sb, "%s in %s%s, lines %d-%d of %d (%s#L%d-L%d)\n\n", file.Path, repo, at, start, last, total,
+		file.HTMLURL, start, last)
+	sb.WriteString(body.String())
+	if last < total && (endLine <= 0 || last < endLine) {
+		fmt.Fprintf(&sb, "\n%s more: read on with start_line %d.", countOf(total-last, "line", "lines"), last+1)
+	}
+	return strings.TrimSuffix(sb.String(), "\n"), nil
+}
+
+// gitHubCommits lists recent commits, or gives one commit's message and changed files in parts
+func gitHubCommits(ctx context.Context, args gitHubArgs, partBytes int) (string, error) {
+	repo := args.Repo
+	if sha := strings.TrimSpace(args.SHA); sha != "" {
+		key := "commit " + repo + "@" + sha
+		return gitHubLongText(ctx, key, args.Offset, partBytes, func() (string, error) {
+			return readGitHubCommit(ctx, repo, sha)
+		})
+	}
+
+	query := url.Values{"per_page": {strconv.Itoa(maxGitHubListed)}}
+	if ref := strings.TrimSpace(args.Ref); ref != "" {
+		query.Set("sha", ref)
+	}
+	path := strings.Trim(strings.TrimSpace(args.Path), "/")
+	if path != "" {
+		query.Set("path", path)
+	}
+	var commits []gitHubCommit
+	if err := gitHubGet(ctx, "/repos/"+repo+"/commits", query, "", &commits); err != nil {
+		return "", err
+	}
+	if len(commits) == 0 {
+		return fmt.Sprintf("No commits found in %s for that branch or path.", repo), nil
+	}
+	var sb strings.Builder
+	sb.WriteString(webfetch.UntrustedLabel + "\n\n")
+	fmt.Fprintf(&sb, "The latest commits of %s", repo)
+	if ref := query.Get("sha"); ref != "" {
+		fmt.Fprintf(&sb, " on %s", ref)
+	}
+	if path != "" {
+		fmt.Fprintf(&sb, " touching %s", path)
+	}
+	sb.WriteString(", newest first. Ask with a sha for a commit's message and files.\n")
+	for _, commit := range commits {
+		subject, _, _ := strings.Cut(commit.Commit.Message, "\n")
+		fmt.Fprintf(&sb, "\n%s %s %s: %s", shortSHA(commit.SHA), gitHubDate(commit.Commit.Author.Date), commit.author(), subject)
+	}
+	return sb.String(), nil
+}
+
+// gitHubCommit is a commit as GitHub gives one
+type gitHubCommit struct {
+	SHA     string `json:"sha"`
+	HTMLURL string `json:"html_url"`
+	Commit  struct {
+		Message string `json:"message"`
+		Author  struct {
+			Name string    `json:"name"`
+			Date time.Time `json:"date"`
+		} `json:"author"`
+	} `json:"commit"`
+	Author  *gitHubUser `json:"author"`
+	Parents []struct {
+		SHA string `json:"sha"`
+	} `json:"parents"`
+	Stats *struct {
+		Additions int `json:"additions"`
+		Deletions int `json:"deletions"`
+	} `json:"stats"`
+	Files []struct {
+		Filename         string `json:"filename"`
+		Status           string `json:"status"`
+		Additions        int    `json:"additions"`
+		Deletions        int    `json:"deletions"`
+		PreviousFilename string `json:"previous_filename"`
+	} `json:"files"`
+}
+
+// author is who wrote a commit: their GitHub login when GitHub knows them, and the name in the commit otherwise
+func (c gitHubCommit) author() string {
+	if c.Author != nil && c.Author.Login != "" {
+		return c.Author.Login
+	}
+	return c.Commit.Author.Name
+}
+
+// shortSHA is the first seven characters of a sha, as git shows it
+func shortSHA(sha string) string {
+	return sha[:min(len(sha), 7)]
+}
+
+// readGitHubCommit reads one commit, its message and its changed files, into one text
+func readGitHubCommit(ctx context.Context, repo, sha string) (string, error) {
+	var commit gitHubCommit
+	if err := gitHubGet(ctx, "/repos/"+repo+"/commits/"+url.PathEscape(sha), nil, "", &commit); err != nil {
+		return "", err
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "## Commit %s in %s\nBy %s on %s", commit.SHA, repo, commit.author(), gitHubTime(commit.Commit.Author.Date))
+	if len(commit.Parents) > 1 {
+		sb.WriteString(", a merge")
+	}
+	fmt.Fprintf(&sb, "\nURL: %s\n\n%s\n", commit.HTMLURL, strings.TrimSpace(commit.Commit.Message))
+	if commit.Stats != nil {
+		fmt.Fprintf(&sb, "\n### Changed files: %d, +%d −%d\n", len(commit.Files), commit.Stats.Additions, commit.Stats.Deletions)
+	}
+	for _, file := range commit.Files {
+		fmt.Fprintf(&sb, "%s %s +%d −%d", file.Status, file.Filename, file.Additions, file.Deletions)
+		if file.PreviousFilename != "" {
+			fmt.Fprintf(&sb, " (from %s)", file.PreviousFilename)
+		}
+		sb.WriteString("\n")
+	}
+	return strings.TrimSuffix(sb.String(), "\n"), nil
 }

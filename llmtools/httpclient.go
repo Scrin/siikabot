@@ -55,8 +55,9 @@ type fetched struct {
 // statusError is a response that isn't 2xx. A tool turns the ones its question can cause, such as a 404, into
 // an explanation for the model.
 type statusError struct {
-	URL  string
-	Code int
+	URL    string
+	Code   int
+	Header http.Header
 	// Excerpt is the start of the response's body. The server wrote it, so it isn't part of the error's text,
 	// which reaches the model: a tool that shows it puts it under the untrusted label.
 	Excerpt string
@@ -129,7 +130,7 @@ func fetch(ctx context.Context, url string, options fetchOptions) (*fetched, err
 		excerpt, _ := cutText(strings.TrimSpace(string(body)), maxErrorExcerptBytes)
 		log.Debug().Ctx(ctx).Str("url", url).Int("status_code", resp.StatusCode).Str("excerpt", excerpt).
 			Msg("A tool's request was answered with an error status")
-		return nil, &statusError{URL: url, Code: resp.StatusCode, Excerpt: excerpt}
+		return nil, &statusError{URL: url, Code: resp.StatusCode, Header: resp.Header, Excerpt: excerpt}
 	}
 	return &fetched{Status: resp.StatusCode, Header: resp.Header, Body: body}, nil
 }

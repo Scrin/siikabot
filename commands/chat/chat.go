@@ -51,7 +51,7 @@ func newToolRegistry() *llm.ToolRegistry {
 	registry.RegisterTool(llmtools.NewsToolDefinition)
 	registry.RegisterTool(llmtools.WebSearchToolDefinition)
 	registry.RegisterTool(llmtools.ManageRemindersToolDefinition)
-	registry.RegisterTool(llmtools.GitHubIssueToolDefinition)
+	registry.RegisterTool(llmtools.GitHubToolDefinition)
 	registry.RegisterTool(llmtools.FingridToolDefinition)
 	registry.RegisterTool(llmtools.WebToolDefinition)
 	registry.RegisterTool(llmtools.WhoisToolDefinition)

@@ -39,6 +39,9 @@ var (
 	TempoPassword            = ""
 	SourceURL                = ""
 	FrontendURL              = ""
+	// GitHubToken is a token for GitHub's API, which the github tool reads public GitHub with. It needs no
+	// permissions: it raises the rate limit from 60 requests an hour to 5000, and lets the tool search code.
+	GitHubToken = ""
 )
 
 func loadConfig() error {
@@ -62,6 +65,7 @@ func loadConfig() error {
 	TempoPassword = os.Getenv("SIIKABOT_TEMPO_PASSWORD")
 	SourceURL = os.Getenv("SIIKABOT_SOURCE_URL")
 	FrontendURL = os.Getenv("SIIKABOT_FRONTEND_URL")
+	GitHubToken = os.Getenv("SIIKABOT_GITHUB_TOKEN")
 	HTTPAddr = os.Getenv("SIIKABOT_HTTP_ADDR")
 	if HTTPAddr == "" {
 		HTTPAddr = ":8080"
@@ -143,6 +147,9 @@ func loadConfig() error {
 	}
 	if err := checkHTTPURL("SIIKABOT_FRONTEND_URL", FrontendURL); err != nil {
 		return err
+	}
+	if GitHubToken == "" {
+		return fmt.Errorf("SIIKABOT_GITHUB_TOKEN is not set")
 	}
 	return nil
 }

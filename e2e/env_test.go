@@ -171,6 +171,7 @@ func start() (*environment, error) {
 		"SIIKABOT_TEMPO_PASSWORD=e2e",
 		"SIIKABOT_SOURCE_URL=https://github.com/Scrin/siikabot",
 		"SIIKABOT_FRONTEND_URL=https://siikabot.example.org/",
+		"SIIKABOT_GITHUB_TOKEN=e2e-github-token",
 		fmt.Sprintf("SIIKABOT_HTTP_ADDR=127.0.0.1:%d", port),
 		"SIIKABOT_E2E_NET="+e.net.URL(),
 	)

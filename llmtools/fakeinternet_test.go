@@ -71,6 +71,9 @@ func useFakeInternet(t *testing.T, handlers map[string]http.HandlerFunc) *fakeIn
 	electricityPriceCacheMutex.Lock()
 	electricityPriceCache = map[string]deliveryDay{}
 	electricityPriceCacheMutex.Unlock()
+	gitHubTexts.Lock()
+	gitHubTexts.texts = map[string]gitHubText{}
+	gitHubTexts.Unlock()
 	return recorded
 }
 

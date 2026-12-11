@@ -29,6 +29,7 @@ var requiredVars = []string{
 	"SIIKABOT_TEMPO_PASSWORD",
 	"SIIKABOT_SOURCE_URL",
 	"SIIKABOT_FRONTEND_URL",
+	"SIIKABOT_GITHUB_TOKEN",
 }
 
 // urlVars are the required variables that are validated as URLs, with a valid placeholder for each
