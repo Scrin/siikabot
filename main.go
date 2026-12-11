@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Scrin/siikabot/bot"
+	"github.com/Scrin/siikabot/calculate"
 	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/logging"
 	"github.com/Scrin/siikabot/tracing"
@@ -19,6 +20,11 @@ import (
 const shutdownGrace = 15 * time.Second
 
 func main() {
+	// The calculate tool runs each program in a child process of this binary, which does nothing else
+	if calculate.IsChild() {
+		calculate.RunChild()
+	}
+
 	// Logging is set up before the error is looked at, so that it is reported in the configured format
 	configErr := config.LoadEnv()
 	logging.Setup()

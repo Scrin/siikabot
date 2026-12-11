@@ -28,6 +28,10 @@ type ToolDefinition struct {
 	// instructions planted for the model, and once a chat turn holds one, the turn may fetch only URLs it
 	// has seen (webfetch.Provenance).
 	Trusted bool `json:"-"`
+	// WrittenByModel says the tool's results are computed from its arguments alone, as calculate's are, so they
+	// count as what the model wrote. A URL or name in them never counts as seen (webfetch.Provenance): the model
+	// could otherwise have the tool assemble one it never wrote whole, such as "https://ex" + "ample.org/?q=…".
+	WrittenByModel bool `json:"-"`
 }
 
 // FunctionSchema defines the schema for a function tool

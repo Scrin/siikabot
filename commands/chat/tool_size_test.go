@@ -7,8 +7,8 @@ import (
 
 // maxToolDefinitionBytes caps the size of every tool definition together, as each request to the model carries
 // them. A change that takes them past it does so on purpose, and raises the cap with it. They were 13,318 bytes
-// before the tools were reworked in December 2026, and 17,639 after.
-const maxToolDefinitionBytes = 18000
+// before the tools were reworked in December 2026, 17,639 after, and 18,560 with calculate.
+const maxToolDefinitionBytes = 19000
 
 func TestToolDefinitionsSize(t *testing.T) {
 	definitions, err := json.Marshal(newToolRegistry().GetToolDefinitions())

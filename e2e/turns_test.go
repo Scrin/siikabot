@@ -447,6 +447,39 @@ func TestDNSLookupAsksTheConfiguredResolver(t *testing.T) {
 	}
 }
 
+// toolResult is what a room's model was given for a tool call
+func toolResult(e *environment, room string, callID string) string {
+	var result string
+	for _, req := range e.Model.Requests(room) {
+		if r, ok := req.TurnToolResults()[callID]; ok {
+			result = r
+		}
+	}
+	return result
+}
+
+// A calculation runs in a child process of the bot's own binary. One that would take the bot's memory only takes
+// the child's, and the bot goes on answering.
+func TestCalculateRunsInAChildProcess(t *testing.T) {
+	e := setUp(t)
+	t.Parallel()
+	alice := e.User(t, "alice")
+	room := e.Room(t, alice, nil)
+
+	e.Model.Script(t, room.ID.String(), toolThenAnswer("calculate", `{"code":"pow(2, 100)"}`, "worked it out"))
+	room.WaitForBotMessage(t, alice.Ask(t, room, "what is 2 to the 100th?"), bodyContains("worked it out"))
+	if result := toolResult(e, room.ID.String(), "call-1"); !strings.Contains(result, "Result: 1267650600228229401496703205376") {
+		t.Errorf("the calculation gave %q", result)
+	}
+
+	greedy := e.Room(t, alice, nil)
+	e.Model.Script(t, greedy.ID.String(), toolThenAnswer("calculate", `{"code":"x = [0] * 100000000"}`, "that was too much"))
+	greedy.WaitForBotMessage(t, alice.Ask(t, greedy, "make a huge list"), bodyContains("that was too much"))
+	if result := toolResult(e, greedy.ID.String(), "call-1"); !strings.Contains(result, "256 MB of memory") {
+		t.Errorf("the greedy calculation gave %q", result)
+	}
+}
+
 // A tool that fails gives the model the error to work with, and the turn still ends with an answer
 func TestToolFailureReachesTheModel(t *testing.T) {
 	e := setUp(t)

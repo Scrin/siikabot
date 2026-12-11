@@ -24,6 +24,7 @@ require (
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
+	go.starlark.net v0.0.0-20261204002516-d911e04ae551
 	golang.org/x/image v0.47.0
 	golang.org/x/net v0.63.0
 	google.golang.org/grpc v1.85.0

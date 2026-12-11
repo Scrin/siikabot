@@ -27,8 +27,10 @@ func withFetchProvenance(ctx context.Context, messages []llm.Message, tools []ll
 // fetchProvenance works out the rule for withFetchProvenance
 func fetchProvenance(messages []llm.Message, tools []llm.ToolDefinition) webfetch.Provenance {
 	trusted := make(map[string]bool, len(tools))
+	writtenByModel := make(map[string]bool, len(tools))
 	for _, tool := range tools {
 		trusted[tool.Function.Name] = tool.Trusted
+		writtenByModel[tool.Function.Name] = tool.WrittenByModel
 	}
 
 	// A tool result names only the call it answers, and the call names the tool
@@ -64,7 +66,12 @@ func fetchProvenance(messages []llm.Message, tools []llm.ToolDefinition) webfetc
 			}
 			p.See(messageText(msg))
 		case "tool":
-			p.See(messageText(msg))
+			// A result computed from what the model wrote is the model's own writing
+			if writtenByModel[toolNames[msg.ToolCallID]] {
+				p.Wrote(messageText(msg))
+			} else {
+				p.See(messageText(msg))
+			}
 		}
 	}
 	return p

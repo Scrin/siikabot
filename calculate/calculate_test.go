@@ -1,0 +1,165 @@
+package calculate
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The test binary is the child: Run starts it again with childArg
+func TestMain(m *testing.M) {
+	if IsChild() {
+		RunChild()
+	}
+	os.Exit(m.Run())
+}
+
+func eval(code string) Response {
+	return Eval(Request{Code: code, Now: time.Date(2026, 12, 11, 18, 30, 0, 0, time.UTC), Zone: "Europe/Helsinki"})
+}
+
+func TestEval(t *testing.T) {
+	for _, test := range []struct {
+		code, value, printed string
+	}{
+		{"pow(2, 100)", "1267650600228229401496703205376", ""},
+		{"pow(2, 0.5)", "1.4142135623730951", ""},
+		{"pow(3, 200, 1000)", "1", ""},
+		{"round(2.675, 2), round(2.5), round(3.5), round(7)", "(2.67, 2, 4, 7)", ""},
+		{"divmod(17, 5)", "(3, 2)", ""},
+		{"sum([0.5, 1.5], 10)", "12.0", ""},
+		{"7 / 2", "3.5", ""},
+		{"7 // 2", "3", ""},
+		{"x = [n * n for n in range(10)]\nsum(x)", "285", ""},
+		{"print('hello')\nprint(1 + 1)", "", "hello\n2\n"},
+		{"s = 'siika'\ns.upper()", "SIIKA", ""},
+		{"math.sqrt(2)", "1.4142135623730951", ""},
+		{"math.floor(math.pi * 100) / 100", "3.14", ""},
+		// The turn's time, in the bot's time zone
+		{"str(time.now())", "2026-12-11 20:30:00 +0200 EET", ""},
+		{"d = time.time(year=2026, month=12, day=24, location='Europe/Helsinki') - time.now()\nd.hours", "291.5", ""},
+		{"time.parse_time('2026-03-29T03:30:00+03:00').unix", "1774744200", ""},
+		{"json.encode({'a': [1, 2]})", `{"a":[1,2]}`, ""},
+		{"json.decode('{\"x\": 1.5}')['x'] * 2", "3.0", ""},
+		{"digest('sha256', 'siika')", "d3327674b399599633250627b1248c9e9e1291327830604cac63a450d627705e", ""},
+		{"digest('md5', '')", "d41d8cd98f00b204e9800998ecf8427e", ""},
+		{"base64_encode('siika')", "c2lpa2E=", ""},
+		{"base64_decode('c2lpa2E')", "siika", ""},
+		{"hex_decode(hex_encode('ä'))", "ä", ""},
+		{"n = ip_network('192.168.1.77/26')\n(n.network, n.first, n.last, n.size, n.netmask)",
+			`("192.168.1.64/26", "192.168.1.64", "192.168.1.127", 64, "255.255.255.192")`, ""},
+		{"n = ip_network('2001:db8::/32')\n(n.last, n.size, n.version)",
+			`("2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", 79228162514264337593543950336, 6)`, ""},
+		{"ip_in_network('10.1.2.3', '10.0.0.0/8'), ip_in_network('11.0.0.1', '10.0.0.0/8')", "(True, False)", ""},
+		{"x = 1", "", ""},
+		{"def f(n):\n    return 1 if n < 2 else n * f(n - 1)\nf(20)", "2432902008176640000", ""},
+		{"i = 0\nwhile i < 5:\n    i += 1\ni", "5", ""},
+	} {
+		resp := eval(test.code)
+		if resp.Outcome != OutcomeOK || resp.Value != test.value || resp.Printed != test.printed {
+			t.Errorf("Eval(%q) = %+v, want value %q and printed %q", test.code, resp, test.value, test.printed)
+		}
+	}
+}
+
+func TestEvalErrors(t *testing.T) {
+	for code, want := range map[string]string{
+		"1 +":                    "got end of file, want primary expression",
+		"print('before')\n1 / 0": "floating-point division by zero",
+		"undefined_name":         "undefined: undefined_name",
+		"load('x.star', 'y')":    "load() isn't available",
+		"digest('crc32', 'x')":   "unknown algorithm",
+		"2 ** 10":                "got '**', want newline",
+		"pow(10, 1000000000)":    "too large",
+		"ip_network('10.0.0.0')": "ip_network:",
+	} {
+		resp := eval(code)
+		if resp.Outcome != OutcomeError || !strings.Contains(resp.Error, want) {
+			t.Errorf("Eval(%q) = %+v, want an error with %q", code, resp, want)
+		}
+	}
+	// What was printed before the error is kept
+	if resp := eval("print('before')\n1 / 0"); resp.Printed != "before\n" {
+		t.Errorf("the output before an error is %q", resp.Printed)
+	}
+	if resp := eval("x = 0\nwhile True:\n    x += 1"); resp.Outcome != OutcomeStepLimit {
+		t.Errorf("an endless loop gave %+v, want the step limit", resp)
+	}
+}
+
+// Output is cut, however much a program prints or returns
+func TestEvalCutsOutput(t *testing.T) {
+	resp := eval("for i in range(100000):\n    print('line', i)\n'x' * 100000")
+	if len(resp.Printed) > maxOutputBytes+10 || len(resp.Value) > maxOutputBytes || !strings.HasSuffix(resp.Printed, "…") {
+		t.Errorf("the output is %d and %d bytes", len(resp.Printed), len(resp.Value))
+	}
+}
+
+// A program runs in a child process, which a program that would take the bot's memory or time only kills
+func TestRun(t *testing.T) {
+	ctx := context.Background()
+	resp, err := Run(ctx, Request{Code: "pow(2, 64)", Now: time.Now(), Zone: "UTC"})
+	if err != nil || resp.Outcome != OutcomeOK || resp.Value != "18446744073709551616" {
+		t.Errorf("Run(pow(2, 64)) = %+v, %v", resp, err)
+	}
+
+	for code, want := range map[string]string{
+		// Builtins allocate beyond what the step limit counts
+		"x = list(range(100000000))":     OutcomeMemoryLimit,
+		"x = [0] * 100000000":            OutcomeMemoryLimit,
+		"x = 'ab' * 500000000":           OutcomeMemoryLimit,
+		"x = 0\nwhile True:\n    x += 1": OutcomeStepLimit,
+		"1 / 0":                          OutcomeError,
+	} {
+		if want == OutcomeMemoryLimit && !MemoryLimited {
+			// A build with the race detector doesn't limit memory, and the program would take it all
+			continue
+		}
+		resp, err := Run(ctx, Request{Code: code, Now: time.Now(), Zone: "UTC"})
+		if want == OutcomeStepLimit && !MemoryLimited && resp.Outcome == OutcomeTimeLimit {
+			// The race detector slows a program so much that it can run out of time before steps
+			continue
+		}
+		if err != nil || resp.Outcome != want {
+			t.Errorf("Run(%q) = %+v, %v; want %s", code, resp, err, want)
+		}
+	}
+}
+
+// A child that died of its memory limit is told from one that crashed, whichever way Go's runtime died
+func TestOutOfMemory(t *testing.T) {
+	for stderr, want := range map[string]bool{
+		"fatal error: runtime: out of memory\n\nruntime stack:":                                                             true,
+		"SIGSEGV: segmentation violation\nPC=0x43d81c m=0 sigcode=1 addr=0x0\n\ngoroutine 0 [idle]:":                        true,
+		"runtime: cannot allocate memory":                                                                                   true,
+		"panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation]": false,
+		"calculate: can't read the request: EOF":                                                                            false,
+	} {
+		if got := outOfMemory(stderr); got != want {
+			t.Errorf("outOfMemory(%q) = %v, want %v", stderr, got, want)
+		}
+	}
+}
+
+// A child gets none of the bot's configuration, which holds secrets
+func TestChildEnv(t *testing.T) {
+	t.Setenv("SIIKABOT_LLM_API_KEY", "secret")
+	t.Setenv("SIIKABOT_E2E_NET", "http://127.0.0.1:1")
+	env := strings.Join(childEnv(), "\n")
+	if strings.Contains(env, "secret") || !strings.Contains(env, "SIIKABOT_E2E_NET=") {
+		t.Errorf("a child's environment is %q", env)
+	}
+}
+
+// A turn that ends stops its calculation
+func TestRunStopsWithTheTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := Run(ctx, Request{Code: "x = sorted([i * 7919 % 1000003 for i in range(3000000)])", Now: time.Now()})
+	if err == nil || time.Since(start) > 3*time.Second {
+		t.Errorf("a calculation outlived its turn: %v after %s", err, time.Since(start))
+	}
+}

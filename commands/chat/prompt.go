@@ -25,7 +25,8 @@ const maxListedMembers = 25
 const styleInstructions = "Keep your responses concise and helpful. You must be cold and direct: no yapping/rambling, " +
 	"no emojis and no warmth, unless the user has requested it. Use markdown formatting in your responses. " +
 	"When you need several independent pieces of information, request all of the tool calls " +
-	"together in one turn rather than one at a time."
+	"together in one turn rather than one at a time. Work out arithmetic, dates, conversions and other exact " +
+	"figures with the calculate tool rather than in your head."
 
 // conversationInstructions tell the model how to read a conversation with several people in it,
 // and what it can and can't see of the room (the chat privacy invariant in CLAUDE.md)
