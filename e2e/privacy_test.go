@@ -219,8 +219,8 @@ func TestReferencesRespectHistoryVisibility(t *testing.T) {
 	}
 }
 
-// The tools that look up a room's members and the reminders take the room, and the person, from the turn: a
-// conversation in one room never reaches another room's
+// The tools that look up a room's members, their servers and the reminders take the room, and the person, from the
+// turn: a conversation in one room never reaches another room's
 func TestRoomScopedTools(t *testing.T) {
 	e := setUp(t)
 
@@ -272,6 +272,22 @@ func TestRoomScopedTools(t *testing.T) {
 		room.WaitForBot(t, alice.Ask(t, room, "is carol here?"))
 		if result := toolResult(t, room); strings.Contains(result, carol.ID.String()) {
 			t.Errorf("looking up Carol in a room she isn't in found her:\n%s", result)
+		}
+	})
+
+	// Every test user is on the test homeserver, localhost, which isn't public, so no server is asked
+	t.Run("servers", func(t *testing.T) {
+		t.Parallel()
+		alice, bob, carol := e.User(t, "alice"), e.User(t, "bob"), e.User(t, "carol")
+		room := e.Room(t, alice, []*User{bob})
+		e.Room(t, carol, nil)
+
+		script(t, room, "matrix_server_info", `{"kind":"room"}`)
+		room.WaitForBot(t, alice.Ask(t, room, "which servers are people here on?"))
+		result := toolResult(t, room)
+		if !strings.Contains(result, "this room's 3 members**: 1") ||
+			!strings.Contains(result, "localhost (3 members): it isn't a public host") {
+			t.Errorf("the servers of a room of Alice, Bob and the bot are:\n%s", result)
 		}
 	})
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Scrin/siikabot/webfetch"
@@ -17,13 +18,17 @@ import (
 // whatever host it was for
 
 // useInspectedServer sends inspect_site's and matrix_server_info's connections to a server of the test's own, and
-// trusts its certificate when it has one
+// trusts its certificate when it has one. The addresses dialled are recorded for the test to read once its calls
+// have returned; matrix_server_info's room dials several at once.
 func useInspectedServer(t *testing.T, server *httptest.Server) *[]string {
 	t.Helper()
 	var dialled []string
+	var mu sync.Mutex
 	previousDial, previousRoots := inspectDial, inspectRoots
 	inspectDial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		mu.Lock()
 		dialled = append(dialled, address)
+		mu.Unlock()
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 	}
 	if server.TLS != nil {
