@@ -46,6 +46,9 @@ var (
 	// GitHubToken is a token for GitHub's API, which the github tool reads public GitHub with. It needs no
 	// permissions: it raises the rate limit from 60 requests an hour to 5000, and lets the tool search code.
 	GitHubToken = ""
+	// ShodanAPIKey is the key of a Shodan account, which the shodan tool looks hosts up and counts them with. The tool
+	// only queries: it never reads or changes the account's own monitoring, alerts or scans.
+	ShodanAPIKey = ""
 )
 
 func loadConfig() error {
@@ -70,6 +73,7 @@ func loadConfig() error {
 	SourceURL = os.Getenv("SIIKABOT_SOURCE_URL")
 	FrontendURL = os.Getenv("SIIKABOT_FRONTEND_URL")
 	GitHubToken = os.Getenv("SIIKABOT_GITHUB_TOKEN")
+	ShodanAPIKey = os.Getenv("SIIKABOT_SHODAN_API_KEY")
 	if resolver := os.Getenv("SIIKABOT_DNS_RESOLVER"); resolver != "" {
 		DNSResolver = resolver
 	} else {
@@ -159,6 +163,9 @@ func loadConfig() error {
 	}
 	if GitHubToken == "" {
 		return fmt.Errorf("SIIKABOT_GITHUB_TOKEN is not set")
+	}
+	if ShodanAPIKey == "" {
+		return fmt.Errorf("SIIKABOT_SHODAN_API_KEY is not set")
 	}
 	resolver, err := checkDNSResolver(DNSResolver)
 	if err != nil {

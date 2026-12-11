@@ -88,6 +88,17 @@ func (e *statusError) Error() string {
 	return fmt.Sprintf("%s answered with HTTP %d", e.URL, e.Code)
 }
 
+// tooLargeError is a response larger than the most a tool reads of it. A tool can ask again for less, as shodan
+// asks for a host's shortened record.
+type tooLargeError struct {
+	Host     string
+	MaxBytes int64
+}
+
+func (e *tooLargeError) Error() string {
+	return fmt.Sprintf("the response from %s is larger than %d bytes", e.Host, e.MaxBytes)
+}
+
 // statusCode returns the HTTP status of a statusError, or 0 for any other error
 func statusCode(err error) int {
 	var status *statusError
@@ -157,7 +168,7 @@ func fetch(ctx context.Context, url string, options fetchOptions) (*fetched, err
 	}
 	if int64(len(body)) > maxBytes {
 		log.Error().Ctx(ctx).Str("url", url).Int64("max_bytes", maxBytes).Msg("A tool's response was too large")
-		return nil, fmt.Errorf("the response from %s is larger than %d bytes", req.URL.Host, maxBytes)
+		return nil, &tooLargeError{Host: req.URL.Host, MaxBytes: maxBytes}
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {

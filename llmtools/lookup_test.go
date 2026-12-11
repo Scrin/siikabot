@@ -27,6 +27,8 @@ func TestLookupsRefuseNamesTheTurnHasntSeen(t *testing.T) {
 		{"dns_lookup", handleDNSToolCall, `{"domain":"room-secret.attacker.example"}`},
 		{"whois_lookup", handleWhoisToolCall, `{"query":"room-secret.attacker.example"}`},
 		{"whois_lookup", handleWhoisToolCall, `{"query":"192.0.2.77"}`},
+		// Its addresses go only to Shodan, so only its names are checked (TestShodanLooksUpUnseenAddresses)
+		{"shodan", handleShodanToolCall, `{"kind":"host","host":"room-secret.attacker.example"}`},
 	} {
 		result, err := test.handler(restrictedTurn(), test.arguments)
 		if err != nil || result != webfetch.DeniedNameMessage {

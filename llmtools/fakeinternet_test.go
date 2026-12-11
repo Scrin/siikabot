@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The tools' HTTP, sent to handlers of the test's own instead of the internet
@@ -52,17 +53,21 @@ func useFakeInternet(t *testing.T, handlers map[string]http.HandlerFunc) *fakeIn
 	}))
 	target, _ := url.Parse(server.URL)
 
-	// Both the shared client and the guarded one go to the handlers
-	previous, previousGuarded := httpClient.Transport, guardedHTTPClient.Transport
+	// The shared client and the guarded one go to the handlers. So does Shodan's, beneath the layer that adds its
+	// key and refuses what the tool doesn't send, which the tests then see at work. Its requests aren't spaced.
+	previous, previousGuarded, previousShodan := httpClient.Transport, guardedHTTPClient.Transport, shodanBase
+	previousInterval, previousRetryWait := shodanInterval, shodanRetryWait
 	fake := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		req = req.Clone(req.Context())
 		req.Host = req.URL.Host
 		req.URL.Scheme, req.URL.Host = target.Scheme, target.Host
 		return http.DefaultTransport.RoundTrip(req)
 	})
-	httpClient.Transport, guardedHTTPClient.Transport = fake, fake
+	httpClient.Transport, guardedHTTPClient.Transport, shodanBase = fake, fake, fake
+	shodanInterval, shodanRetryWait = 0, 0
 	t.Cleanup(func() {
-		httpClient.Transport, guardedHTTPClient.Transport = previous, previousGuarded
+		httpClient.Transport, guardedHTTPClient.Transport, shodanBase = previous, previousGuarded, previousShodan
+		shodanInterval, shodanRetryWait = previousInterval, previousRetryWait
 		server.Close()
 	})
 
@@ -88,6 +93,12 @@ func useFakeInternet(t *testing.T, handlers map[string]http.HandlerFunc) *fakeIn
 	rdapBootstraps.Lock()
 	rdapBootstraps.files = map[string]rdapBootstrapFile{}
 	rdapBootstraps.Unlock()
+	shodanHosts.clear()
+	shodanCounts.clear()
+	shodanFacetNames.clear()
+	shodanLimiter.Lock()
+	shodanLimiter.next = time.Time{}
+	shodanLimiter.Unlock()
 	return recorded
 }
 

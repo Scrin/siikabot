@@ -172,6 +172,7 @@ func start() (*environment, error) {
 		"SIIKABOT_SOURCE_URL=https://github.com/Scrin/siikabot",
 		"SIIKABOT_FRONTEND_URL=https://siikabot.example.org/",
 		"SIIKABOT_GITHUB_TOKEN=e2e-github-token",
+		"SIIKABOT_SHODAN_API_KEY="+shodanTestKey,
 		// The bot's DNS lookups go to the stand-in, never to a public resolver
 		"SIIKABOT_DNS_RESOLVER="+e.net.DNSAddr(),
 		fmt.Sprintf("SIIKABOT_HTTP_ADDR=127.0.0.1:%d", port),

@@ -71,6 +71,7 @@ func newToolRegistry() *llm.ToolRegistry {
 	registry.RegisterTool(llmtools.PapersToolDefinition)
 	registry.RegisterTool(llmtools.WorldWeatherToolDefinition)
 	registry.RegisterTool(llmtools.MatrixServerInfoToolDefinition)
+	registry.RegisterTool(llmtools.ShodanToolDefinition)
 	return registry
 }
 
