@@ -3,8 +3,10 @@ package llmtools
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +22,15 @@ import (
 
 const shodanTestKey = "test-shodan-key"
 
+var (
+	// shodanTestCredits is how many query credits the fake Shodan says the account has left
+	shodanTestCredits int
+	// shodanTestTrendsDelay is how long the fake Trends takes to answer, and the most searches it had at once
+	shodanTestTrendsDelay      time.Duration
+	shodanTestTrendsInFlight   atomic.Int32
+	shodanTestTrendsMostAtOnce atomic.Int32
+)
+
 // useShodan serves Shodan's API, and a catalogue of exploited CVEs with one of the Apache host's in it. statuses
 // answers the requests for a path with these statuses first, one each, before answering as Shodan would.
 func useShodan(t *testing.T, statuses map[string][]int) *fakeInternet {
@@ -27,6 +38,9 @@ func useShodan(t *testing.T, statuses map[string][]int) *fakeInternet {
 	previousKey := config.ShodanAPIKey
 	config.ShodanAPIKey = shodanTestKey
 	t.Cleanup(func() { config.ShodanAPIKey = previousKey })
+	shodanTestCredits, shodanTestTrendsDelay = 99, 0
+	shodanTestTrendsInFlight.Store(0)
+	shodanTestTrendsMostAtOnce.Store(0)
 
 	file := func(name string) http.HandlerFunc { return serveFile(t, "application/json", "shodan/"+name) }
 	return useFakeInternet(t, map[string]http.HandlerFunc{
@@ -58,9 +72,33 @@ func useShodan(t *testing.T, statuses map[string][]int) *fakeInternet {
 				}
 			case "/shodan/host/search/facets":
 				file("facets.json")(w, r)
+			case "/api-info":
+				// What else Shodan says of the account, which must go nowhere
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"plan": "secret-plan", "monitored_ips": 4242, "query_credits": %d, "scan_credits": 100,
+					"usage_limits": {"query_credits": 100, "scan_credits": 100, "monitored_ips": 16}}`, shodanTestCredits)
 			default:
 				w.WriteHeader(http.StatusNotFound)
 				file("host-404.json")(w, r)
+			}
+		},
+		"trends.shodan.io": func(w http.ResponseWriter, r *http.Request) {
+			now := shodanTestTrendsInFlight.Add(1)
+			defer shodanTestTrendsInFlight.Add(-1)
+			if now > shodanTestTrendsMostAtOnce.Load() {
+				shodanTestTrendsMostAtOnce.Store(now)
+			}
+			time.Sleep(shodanTestTrendsDelay)
+			switch query := r.URL.Query().Get("query"); {
+			case r.URL.Path != "/api/v1/search":
+				w.WriteHeader(http.StatusNotFound)
+			case query == "port:6379 country:FI":
+				file("trends-redis-fi-org.json")(w, r)
+			case query == "port:":
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error": "Invalid search query"}`))
+			default:
+				serve("application/json", `{"total": 0, "matches": [], "facets": {}}`)(w, r)
 			}
 		},
 		"www.cisa.gov": serve("application/json", `{"vulnerabilities":[{"cveID":"CVE-2021-40438"}]}`),
@@ -305,6 +343,9 @@ func TestShodanClientSendsOnlyTheToolsRequests(t *testing.T) {
 		{http.MethodGet, "http://api.shodan.io/shodan/host/192.0.2.10"},
 		{http.MethodGet, "https://example.org/shodan/host/192.0.2.10"},
 		{http.MethodGet, "https://api.shodan.io/shodan/host/not-an-address"},
+		{http.MethodPost, "https://api.shodan.io/api-info"},
+		{http.MethodGet, "https://trends.shodan.io/api/v1/search/facets"},
+		{http.MethodGet, "https://trends.shodan.io/"},
 	} {
 		req, err := http.NewRequest(request.method, request.url, nil)
 		if err != nil {
@@ -317,7 +358,7 @@ func TestShodanClientSendsOnlyTheToolsRequests(t *testing.T) {
 			t.Errorf("refusing %s %s showed the key: %v", request.method, request.url, err)
 		}
 	}
-	if len(net.Requests("api.shodan.io")) != 0 || len(net.Requests("example.org")) != 0 {
+	if len(net.Requests("api.shodan.io")) != 0 || len(net.Requests("trends.shodan.io")) != 0 || len(net.Requests("example.org")) != 0 {
 		t.Errorf("requests the tool doesn't make reached the network: %v", net.Requests("api.shodan.io"))
 	}
 }
@@ -357,5 +398,131 @@ func TestShodanSpacesItsRequests(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed < 200*time.Millisecond {
 		t.Errorf("3 requests left within %v, less than 2 intervals of %v", elapsed, shodanInterval)
+	}
+}
+
+// useShodanNow sets the time now, which says whether Trends' latest month is over
+func useShodanNow(t *testing.T, now time.Time) {
+	previous := shodanNow
+	shodanNow = func() time.Time { return now }
+	t.Cleanup(func() { shodanNow = previous })
+}
+
+func TestShodanTrends(t *testing.T) {
+	net := useShodan(t, nil)
+	useShodanNow(t, time.Date(2026, 12, 12, 1, 0, 0, 0, time.UTC))
+
+	result := callShodan(t, `{"kind":"trends","query":"port:6379 country:FI","facets":"org"}`)
+	if !strings.HasPrefix(result, webfetch.UntrustedLabel+"\n") || !strings.HasSuffix(result, shodanCredit) {
+		t.Errorf("the trend isn't under the untrusted label, or doesn't end with Shodan's credit:\n%s", result)
+	}
+	assertContains(t, result,
+		`**Hosts in Shodan's records matching "port:6379 country:FI", month by month** (Shodan's Trends, 2017-06 to 2026-12)`,
+		"- 2017: 53 (46–65), from 7 months\n", "- 2025: 3525 (2827–4795)\n", ", from 11 months\n",
+		"### The last 12 months\n- 2026-01: ", "- 2026-12: 1521, so far: the month isn't over\n",
+		"### By org in 2026-11, with 2025-11 for comparison\n- Hetzner Online GmbH: 1808 (3885 a year earlier)\n"+
+			"- Elisa Oyj: 164 (248 a year earlier)")
+	if len(result) > 4096 {
+		t.Errorf("a trend takes %d bytes, more than later turns replay", len(result))
+	}
+
+	searches := net.Requests("trends.shodan.io")
+	if len(searches) != 1 || searches[0].URL.Query().Get("query") != "port:6379 country:FI" ||
+		searches[0].URL.Query().Get("facets") != "org" || searches[0].URL.Query().Get("key") != shodanTestKey {
+		t.Errorf("Trends was asked %v", searches)
+	}
+	// The credits left are read before a search, and the same search again is kept, which spends nothing
+	callShodan(t, `{"kind":"trends","query":"port:6379 country:FI","facets":"org"}`)
+	if len(net.Requests("trends.shodan.io")) != 1 || len(shodanRequestsFor(net, "/api-info")) != 1 {
+		t.Errorf("the same search was made again, or the credits read again: %v", net.Requests("api.shodan.io"))
+	}
+
+	// A search spends a credit, so the next one reads the credits left again
+	assertContains(t, callShodan(t, `{"kind":"trends","query":"port:31337 country:AQ"}`),
+		`No hosts in Shodan's Trends have ever matched "port:31337 country:AQ"`)
+	if n := len(shodanRequestsFor(net, "/api-info")); n != 2 {
+		t.Errorf("the credits left were read %d times for 2 searches", n)
+	}
+
+	for arguments, want := range map[string]string{
+		`{"kind":"trends","query":"nginx","facets":"org,country"}`: "one facet",
+		`{"kind":"trends","query":"nginx","facets":"nosuch"}`:      `no Shodan facet is called "nosuch"`,
+		`{"kind":"trends","query":"port:"}`:                        "refused by Shodan, which said: {\"error\": \"Invalid search query\"}",
+		`{"kind":"trends"}`:                                        "query is required",
+	} {
+		if _, err := handleShodanToolCall(context.Background(), arguments); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s gave %v, want an error saying %q", arguments, err, want)
+		}
+	}
+}
+
+// shodanRequestsFor are the requests made of a path of Shodan's API
+func shodanRequestsFor(net *fakeInternet, path string) []*http.Request {
+	var requests []*http.Request
+	for _, r := range net.Requests("api.shodan.io") {
+		if r.URL.Path == path {
+			requests = append(requests, r)
+		}
+	}
+	return requests
+}
+
+// A Trends search spends one of the account's monthly query credits, and the last shodanCreditReserve are left for
+// other uses
+func TestShodanTrendsKeepsTheReserve(t *testing.T) {
+	net := useShodan(t, nil)
+	shodanTestCredits = shodanCreditReserve
+
+	assertContains(t, callShodan(t, `{"kind":"trends","query":"port:6379 country:FI"}`),
+		"the bot's monthly allowance of Shodan searches is used up until it renews", "(kind count)")
+	if len(net.Requests("trends.shodan.io")) != 0 {
+		t.Errorf("Trends was searched with only the reserve left: %v", net.Requests("trends.shodan.io"))
+	}
+
+	shodanTestCredits = shodanCreditReserve + 1
+	shodanCredits.clear()
+	assertContains(t, callShodan(t, `{"kind":"trends","query":"port:6379 country:FI"}`), "month by month")
+	if len(net.Requests("trends.shodan.io")) != 1 {
+		t.Errorf("Trends wasn't searched with a credit to spend")
+	}
+}
+
+// Only the number of query credits is read of what Shodan says of the account: its plan, its monitoring and the rest
+// reach neither the model nor the log
+func TestShodanTrendsTellsNothingOfTheAccount(t *testing.T) {
+	var logged bytes.Buffer
+	previousLogger := log.Logger
+	log.Logger = zerolog.New(&logged).Level(zerolog.DebugLevel)
+	t.Cleanup(func() { log.Logger = previousLogger })
+	useShodan(t, nil)
+
+	results := callShodan(t, `{"kind":"trends","query":"port:6379 country:FI","facets":"org"}`)
+	shodanTestCredits = 1
+	shodanCredits.clear()
+	results += callShodan(t, `{"kind":"trends","query":"port:22 country:FI"}`)
+	for what, text := range map[string]string{"the results": results, "the log": logged.String()} {
+		if strings.Contains(text, "secret-plan") || strings.Contains(text, "4242") || strings.Contains(text, "credits\":") {
+			t.Errorf("%s tell of the account:\n%s", what, text)
+		}
+	}
+}
+
+// Shodan allows one Trends search at a time for each key
+func TestShodanTrendsSearchesOneAtATime(t *testing.T) {
+	useShodan(t, nil)
+	shodanTestTrendsDelay = 50 * time.Millisecond
+
+	done := make(chan struct{})
+	for _, query := range []string{"port:6379 country:FI", "port:22 country:FI", "port:3389 country:FI"} {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			_, _ = handleShodanToolCall(context.Background(), `{"kind":"trends","query":"`+query+`"}`)
+		}()
+	}
+	for range 3 {
+		<-done
+	}
+	if most := shodanTestTrendsMostAtOnce.Load(); most != 1 {
+		t.Errorf("%d Trends searches ran at once", most)
 	}
 }

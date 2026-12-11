@@ -99,6 +99,8 @@ func useFakeInternet(t *testing.T, handlers map[string]http.HandlerFunc) *fakeIn
 	shodanHosts.clear()
 	shodanCounts.clear()
 	shodanFacetNames.clear()
+	shodanTrendsResults.clear()
+	shodanCredits.clear()
 	cvedbCPEs.clear()
 	cvedbCVEs.clear()
 	shodanLimiter.Lock()

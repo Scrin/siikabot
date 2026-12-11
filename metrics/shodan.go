@@ -23,3 +23,13 @@ func RecordShodan(kind string, success bool) {
 	}
 	shodanRequests.WithLabelValues(kind, status).Inc()
 }
+
+var shodanQueryCredits = makeCollector(prometheus.NewGauge(prometheus.GaugeOpts{
+	Name: metricPrefix + "shodan_query_credits",
+	Help: "Query credits the Shodan account has left this month, as last read before a Trends search",
+}))
+
+// RecordShodanQueryCredits records how many query credits the Shodan account has left this month
+func RecordShodanQueryCredits(credits int) {
+	shodanQueryCredits.Set(float64(credits))
+}
