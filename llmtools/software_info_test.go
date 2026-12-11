@@ -53,6 +53,25 @@ func softwareServices(t *testing.T, osvQueries *[]string) map[string]http.Handle
 			}
 		},
 		"www.cisa.gov": file("kev.json"),
+		// Shodan's CVEDB as it answered on 2026-12-11 and 12, its CVEs trimmed to the fields the tool reads
+		"cvedb.shodan.io": func(w http.ResponseWriter, r *http.Request) {
+			switch query := r.URL.Query(); {
+			case r.URL.Path == "/cpes" && query.Get("product") == "nginx":
+				file("cvedb-cpes-nginx.json")(w, r)
+			case r.URL.Path == "/cpes" && query.Get("product") == "http_server":
+				file("cvedb-cpes-http_server.json")(w, r)
+			case r.URL.Path == "/cpes":
+				w.WriteHeader(http.StatusNotFound)
+				file("cvedb-cpes-unknown.json")(w, r)
+			case r.URL.Path == "/cves" && query.Get("cpe23") == "cpe:2.3:a:apache:http_server:2.4.49":
+				file("cvedb-cves-apache-http_server-2.4.49.json")(w, r)
+			case r.URL.Path == "/cves" && query.Get("cpe23") == "cpe:2.3:a:f5:nginx:1.18.0":
+				file("cvedb-cves-f5-nginx-1.18.0.json")(w, r)
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"cves": []}`))
+			}
+		},
 		"api.first.org": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("cve") == "CVE-2021-44228" {
 				file("epss-CVE-2021-44228.json")(w, r)
@@ -205,6 +224,62 @@ func TestCompareVersions(t *testing.T) {
 	} {
 		if got := preRelease.MatchString(strings.TrimPrefix(version, "v")); got != pre {
 			t.Errorf("preRelease(%q) = %v, want %v", version, got, pre)
+		}
+	}
+}
+
+// Software that isn't a package, such as nginx or Apache httpd, has its CVEs in Shodan's CVEDB, by CPE. The vendor is
+// the one whose CPEs have the version, and the CVEs come likeliest to be exploited first.
+func TestSoftwareProductVulnerabilities(t *testing.T) {
+	var queries []string
+	net := useFakeInternet(t, softwareServices(t, &queries))
+
+	apache := callSoftware(t, `{"kind":"product_vulnerabilities","product":"http server","version":"2.4.49"}`)
+	if !strings.HasPrefix(apache, webfetch.UntrustedLabel) || !strings.HasSuffix(apache, "Source: Shodan's CVEDB (cvedb.shodan.io).") {
+		t.Errorf("the CVEs aren't under the untrusted label, or don't end with CVEDB's credit:\n%s", apache)
+	}
+	assertContains(t, apache, "**CVEs of apache http_server 2.4.49 in Shodan's CVEDB: 111**",
+		"- CVE-2021-41773 (2021-10-05): CVSS 9.8 (v3.0), EPSS 0.99992, in CISA's catalogue of exploited vulnerabilities. "+
+			"A flaw was found in a change made to path normalization",
+		"And 96 more. Ask with kind advisory for one's details.")
+	if i, j := strings.Index(apache, "CVE-2021-41773"), strings.Index(apache, "CVE-2021-42013"); i < 0 || j < i {
+		t.Errorf("the CVEs aren't the likeliest to be exploited first:\n%s", apache)
+	}
+	if strings.Count(apache, "\n- CVE-") != maxProductCVEs || len(apache) > 4096 {
+		t.Errorf("%d CVEs are listed in %d bytes", strings.Count(apache, "\n- CVE-"), len(apache))
+	}
+	cves := net.Requests("cvedb.shodan.io")
+	if len(cves) != 2 || cves[0].URL.Query().Get("product") != "http_server" ||
+		cves[1].URL.Query().Get("cpe23") != "cpe:2.3:a:apache:http_server:2.4.49" {
+		t.Errorf("CVEDB was asked %v", cves)
+	}
+	// The same version again is kept, and so are the product's CPEs
+	callSoftware(t, `{"kind":"product_vulnerabilities","product":"http_server","version":"2.4.49"}`)
+	if len(net.Requests("cvedb.shodan.io")) != 2 {
+		t.Errorf("the same CVEs were asked for again: %v", net.Requests("cvedb.shodan.io"))
+	}
+
+	// nginx moved to F5, whose CPEs have its versions now
+	nginx := callSoftware(t, `{"kind":"product_vulnerabilities","product":"nginx","version":"1.18.0"}`)
+	assertContains(t, nginx, "**CVEs of f5 nginx 1.18.0 in Shodan's CVEDB: 4**",
+		"- CVE-2023-44487 (", "EPSS 0.99999, in CISA's catalogue")
+	if strings.Contains(nginx, "more.") {
+		t.Errorf("all of 4 CVEs aren't listed:\n%s", nginx)
+	}
+
+	for arguments, want := range map[string]string{
+		`{"kind":"product_vulnerabilities","product":"nginx","version":"1.18"}`:                              "has no version 1.18 of nginx. The versions nearest it, nearest first, are 1.18.0, 1.19.10, 1.17.10, 1.20.2,",
+		`{"kind":"product_vulnerabilities","product":"cromulentd","version":"1.0"}`:                          "knows no product called cromulentd",
+		`{"kind":"product_vulnerabilities","product":"http_server","version":"1.3.12"}`:                      "Several vendors make a product called http_server with a version 1.3.12 in Shodan's CVEDB: apache, ibm.",
+		`{"kind":"product_vulnerabilities","product":"http_server","version":"1.3.12","vendor":"ibm"}`:       "Shodan's CVEDB knows no CVEs of ibm http_server 1.3.12.",
+		`{"kind":"product_vulnerabilities","product":"http_server","version":"2.4.49","vendor":"microsoft"}`: "No vendor called microsoft makes http_server",
+	} {
+		assertContains(t, callSoftware(t, arguments), want)
+	}
+	for _, arguments := range []string{`{"kind":"product_vulnerabilities","product":"nginx"}`,
+		`{"kind":"product_vulnerabilities","version":"1.18.0"}`} {
+		if _, err := handleSoftwareInfoToolCall(context.Background(), arguments); err == nil {
+			t.Errorf("%s gave no error", arguments)
 		}
 	}
 }

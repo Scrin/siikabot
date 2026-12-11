@@ -34,6 +34,13 @@ var httpClient = &http.Client{
 	Transport: testhooks.Transport(otelhttp.NewTransport(http.DefaultTransport)),
 }
 
+// slowHTTPClient is the shared client with more time, for an API that's slow to answer: Shodan's CVEDB took 12
+// seconds for one version's CVEs
+var slowHTTPClient = &http.Client{
+	Timeout:   45 * time.Second,
+	Transport: testhooks.Transport(otelhttp.NewTransport(http.DefaultTransport)),
+}
+
 // guardedHTTPClient is for requests to hosts a stranger can choose, such as a registrar's RDAP server, which a
 // registry's record names. Like web fetches, it connects only to public addresses, checked as it connects, so
 // redirects are covered too, and it ignores proxy settings, which would hide the real destination.

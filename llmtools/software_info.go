@@ -1,10 +1,12 @@
 package llmtools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -29,9 +31,12 @@ const (
 	softwareKindVulnerabilities = "vulnerabilities"
 	softwareKindAdvisory        = "advisory"
 	softwareKindEOL             = "eol"
+	// softwareKindProductVulnerabilities is for software that isn't a package, such as nginx or OpenSSH
+	softwareKindProductVulnerabilities = "product_vulnerabilities"
 )
 
-var softwareKinds = []string{softwareKindPackage, softwareKindVulnerabilities, softwareKindAdvisory, softwareKindEOL}
+var softwareKinds = []string{softwareKindPackage, softwareKindVulnerabilities, softwareKindAdvisory, softwareKindEOL,
+	softwareKindProductVulnerabilities}
 
 // SoftwareInfoToolDefinition looks up facts about software that models get wrong from memory, since they change:
 // versions, advisories and end-of-life dates. Package metadata and advisories are written by strangers, so its
@@ -45,16 +50,19 @@ var SoftwareInfoToolDefinition = llm.ToolDefinition{
 			"version (deps.dev). vulnerabilities: the advisories affecting a version of a package, with the versions " +
 			"that fix them (OSV). advisory: an advisory in full, whether it's being exploited (CISA's Known " +
 			"Exploited Vulnerabilities catalogue) and how likely it is to be (EPSS). eol: a product's release " +
-			"cycles, with their support and end-of-life dates (endoflife.date).",
+			"cycles, with their support and end-of-life dates (endoflife.date). product_vulnerabilities: the CVEs " +
+			"of a version of software that isn't a package, such as nginx or OpenSSH, the likeliest to be exploited " +
+			"first (Shodan's CVEDB).",
 		Parameters: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"kind": {"type": "string", "enum": ["package", "vulnerabilities", "advisory", "eol"]},
+				"kind": {"type": "string", "enum": ["package", "vulnerabilities", "advisory", "eol", "product_vulnerabilities"]},
 				"system": {"type": "string", "enum": ["npm", "pypi", "go", "cargo", "maven", "nuget"], "description": "package and vulnerabilities: the package's ecosystem"},
 				"name": {"type": "string", "description": "package and vulnerabilities: the package, such as react, requests, golang.org/x/net or org.apache.logging.log4j:log4j-core"},
-				"version": {"type": "string", "description": "package: a version to detail (default: the registry's default). vulnerabilities: the version to check (required)"},
+				"version": {"type": "string", "description": "package: a version to detail (default: the registry's default). vulnerabilities and product_vulnerabilities: the version to check (required)"},
 				"id": {"type": "string", "description": "advisory: its ID, such as CVE-2021-44228, GHSA-jfh8-c2jp-5v3q, GO-2022-0229 or PYSEC-2021-1"},
-				"product": {"type": "string", "description": "eol: the product, such as python, debian, nodejs or postgresql"},
+				"product": {"type": "string", "description": "eol: the product, such as python, debian, nodejs or postgresql. product_vulnerabilities: its CPE name, such as nginx, openssh, http_server (Apache httpd) or exchange_server"},
+				"vendor": {"type": "string", "description": "product_vulnerabilities: its CPE vendor, when several have the version"},
 				"cycle": {"type": "string", "description": "eol: one release cycle, such as 3.12 (default: the latest ones)"},
 				"offset": {"type": "integer", "description": "advisory: where to read a long advisory on from, as its previous part says"}
 			},
@@ -108,6 +116,7 @@ type softwareArgs struct {
 	Version string `json:"version"`
 	ID      string `json:"id"`
 	Product string `json:"product"`
+	Vendor  string `json:"vendor"`
 	Cycle   string `json:"cycle"`
 	Offset  int    `json:"offset"`
 }
@@ -141,6 +150,8 @@ func handleSoftwareInfoToolCall(ctx context.Context, arguments string) (string, 
 		result, err = softwareAdvisory(ctx, strings.TrimSpace(args.ID), args.Offset, partBytes)
 	case softwareKindEOL:
 		result, err = softwareEOL(ctx, args.Product, args.Cycle)
+	case softwareKindProductVulnerabilities:
+		result, err = productVulnerabilities(ctx, args)
 	}
 	metrics.RecordSoftwareInfo(kind, err == nil)
 	return result, err
@@ -743,4 +754,244 @@ func softwareEOL(ctx context.Context, product, cycle string) (string, error) {
 		fmt.Fprintf(&sb, "\nThere's no cycle %q. The latest are: %s.", cycle, strings.Join(cycles, ", "))
 	}
 	return sb.String(), nil
+}
+
+const (
+	cvedbAPI = "https://cvedb.shodan.io/"
+	// maxProductCVEs is how many of a version's CVEs are listed
+	maxProductCVEs = 15
+	// maxCVESummaryRunes is how much of a CVE's summary is listed, which keeps the list under the 4 KB that later
+	// turns replay
+	maxCVESummaryRunes = 110
+	// maxNearVersions is how many versions are suggested for one CVEDB doesn't have
+	maxNearVersions = 10
+)
+
+var (
+	// cvedbCPEs holds products' CPEs, by product. CVEDB says they keep for five days.
+	cvedbCPEs = &shodanCache[[]string]{ttl: softwareTTL}
+	// cvedbCVEs holds the results for versions' CVEs, by CPE
+	cvedbCVEs = &shodanCache[string]{ttl: time.Hour}
+)
+
+// cvedbCPE is a product's CPE, such as cpe:2.3:a:apache:http_server:2.4.49, with its vendor and version
+type cvedbCPE struct {
+	cpe, vendor, version string
+}
+
+// cvedbCVE is a CVE as CVEDB lists it
+type cvedbCVE struct {
+	ID          string   `json:"cve_id"`
+	CVSS        *float64 `json:"cvss"`
+	CVSSVersion *float64 `json:"cvss_version"`
+	EPSS        *float64 `json:"epss"`
+	KEV         bool     `json:"kev"`
+	Published   string   `json:"published_time"`
+	Summary     string   `json:"summary"`
+}
+
+// productVulnerabilities gives the CVEs of a version of software that isn't a package, from Shodan's CVEDB, which
+// knows products by their CPE names
+func productVulnerabilities(ctx context.Context, args softwareArgs) (string, error) {
+	product := strings.ToLower(strings.Join(strings.Fields(args.Product), "_"))
+	version := strings.TrimSpace(args.Version)
+	vendor := strings.ToLower(strings.TrimSpace(args.Vendor))
+	if product == "" {
+		return "", errors.New("product is required for product_vulnerabilities: its CPE name, such as nginx, openssh or http_server")
+	}
+	if version == "" {
+		return "", errors.New("version is required for product_vulnerabilities: CVEDB lists CVEs by version")
+	}
+
+	cpes, miss, err := cvedbProductCPEs(ctx, product)
+	if err != nil || miss != "" {
+		return miss, err
+	}
+	cpe, miss := cvedbChooseCPE(product, version, vendor, cpes)
+	if miss != "" {
+		return miss, nil
+	}
+	if cached, ok := cvedbCVEs.get(cpe.cpe); ok {
+		return cached, nil
+	}
+
+	// The whole list, sorted here: CVEDB's own sorting is slow, and its count of a version's CVEs timed out
+	var answer struct {
+		CVEs []cvedbCVE `json:"cves"`
+	}
+	err = getJSON(ctx, cvedbAPI+"cves?"+url.Values{"cpe23": {cpe.cpe}}.Encode(),
+		fetchOptions{Client: slowHTTPClient, MaxBytes: maxSoftwareBytes}, &answer)
+	if err != nil && statusCode(err) != http.StatusNotFound {
+		return "", fmt.Errorf("failed to ask Shodan's CVEDB: %w", err)
+	}
+	if len(answer.CVEs) == 0 {
+		return fmt.Sprintf("Shodan's CVEDB knows no CVEs of %s %s %s.", cpe.vendor, product, cpe.version), nil
+	}
+	cves := answer.CVEs
+	epss := func(c cvedbCVE) float64 {
+		if c.EPSS == nil {
+			return -1
+		}
+		return *c.EPSS
+	}
+	slices.SortStableFunc(cves, func(a, b cvedbCVE) int {
+		return cmp.Or(cmp.Compare(epss(b), epss(a)), strings.Compare(b.Published, a.Published))
+	})
+
+	var sb strings.Builder
+	// Summaries are written by whoever reported the CVE
+	sb.WriteString(webfetch.UntrustedLabel + "\n\n")
+	fmt.Fprintf(&sb, "**CVEs of %s %s %s in Shodan's CVEDB: %d**, the likeliest to be exploited first (EPSS):\n",
+		cpe.vendor, product, cpe.version, len(cves))
+	for _, cve := range cves[:min(len(cves), maxProductCVEs)] {
+		fmt.Fprintf(&sb, "- %s", cve.ID)
+		if published, err := time.Parse("2006-01-02T15:04:05", cve.Published); err == nil {
+			fmt.Fprintf(&sb, " (%s)", published.Format("2006-01-02"))
+		}
+		var figures []string
+		if cve.CVSS != nil {
+			score := "CVSS " + strconv.FormatFloat(*cve.CVSS, 'f', 1, 64)
+			if cve.CVSSVersion != nil {
+				score += " (v" + strconv.FormatFloat(*cve.CVSSVersion, 'f', 1, 64) + ")"
+			}
+			figures = append(figures, score)
+		}
+		if cve.EPSS != nil {
+			figures = append(figures, "EPSS "+strconv.FormatFloat(*cve.EPSS, 'f', -1, 64))
+		}
+		if cve.KEV {
+			figures = append(figures, "in CISA's catalogue of exploited vulnerabilities")
+		}
+		if len(figures) > 0 {
+			sb.WriteString(": " + strings.Join(figures, ", "))
+		}
+		if summary := shodanText(cve.Summary, maxCVESummaryRunes); summary != "" {
+			sb.WriteString(". " + summary)
+		}
+		sb.WriteString("\n")
+	}
+	if len(cves) > maxProductCVEs {
+		fmt.Fprintf(&sb, "And %d more. ", len(cves)-maxProductCVEs)
+	}
+	sb.WriteString("Ask with kind advisory for one's details.\n\nSource: Shodan's CVEDB (cvedb.shodan.io).")
+	result := sb.String()
+	cvedbCVEs.put(cpe.cpe, result)
+	return result, nil
+}
+
+// cvedbProductCPEs gives a product's CPEs, one for each of its versions, read once a day. A product CVEDB doesn't
+// know is explained.
+func cvedbProductCPEs(ctx context.Context, product string) ([]cvedbCPE, string, error) {
+	cpes, ok := cvedbCPEs.get(product)
+	if !ok {
+		var answer struct {
+			CPEs []string `json:"cpes"`
+		}
+		err := getJSON(ctx, cvedbAPI+"cpes?"+url.Values{"product": {product}}.Encode(),
+			fetchOptions{Client: slowHTTPClient, MaxBytes: maxSoftwareBytes}, &answer)
+		if err != nil && statusCode(err) != http.StatusNotFound {
+			return nil, "", fmt.Errorf("failed to ask Shodan's CVEDB: %w", err)
+		}
+		cpes = answer.CPEs
+		cvedbCPEs.put(product, cpes)
+	}
+	var parsed []cvedbCPE
+	for _, cpe := range cpes {
+		// cpe:2.3:part:vendor:product:version
+		fields := strings.SplitN(cpe, ":", 7)
+		if len(fields) < 6 || fields[4] != product {
+			continue
+		}
+		parsed = append(parsed, cvedbCPE{cpe: cpe, vendor: fields[3], version: fields[5]})
+	}
+	if len(parsed) == 0 {
+		return nil, fmt.Sprintf("Shodan's CVEDB knows no product called %s. It knows products by their CPE names, "+
+			"such as http_server for Apache httpd, exchange_server for Microsoft Exchange, or openssh.", product), nil
+	}
+	return parsed, "", nil
+}
+
+// cvedbChooseCPE finds the CPE of a version of a product. A vendor is needed only when several have the version; a
+// version or vendor that isn't there is explained, with the ones that are.
+func cvedbChooseCPE(product, version, vendor string, cpes []cvedbCPE) (cvedbCPE, string) {
+	var vendors []string
+	for _, cpe := range cpes {
+		if !slices.Contains(vendors, cpe.vendor) {
+			vendors = append(vendors, cpe.vendor)
+		}
+	}
+	slices.Sort(vendors)
+	if vendor != "" && !slices.Contains(vendors, vendor) {
+		return cvedbCPE{}, fmt.Sprintf("No vendor called %s makes %s in Shodan's CVEDB. Its vendors are %s.",
+			vendor, product, strings.Join(vendors, ", "))
+	}
+
+	var matches []cvedbCPE
+	var withVersion []string
+	for _, cpe := range cpes {
+		if strings.EqualFold(cpe.version, version) && (vendor == "" || cpe.vendor == vendor) {
+			matches = append(matches, cpe)
+			if !slices.Contains(withVersion, cpe.vendor) {
+				withVersion = append(withVersion, cpe.vendor)
+			}
+		}
+	}
+	switch {
+	case len(withVersion) > 1:
+		slices.Sort(withVersion)
+		return cvedbCPE{}, fmt.Sprintf("Several vendors make a product called %s with a version %s in Shodan's CVEDB: "+
+			"%s. Ask again with the vendor.", product, version, strings.Join(withVersion, ", "))
+	case len(matches) > 0:
+		return matches[0], ""
+	}
+
+	// The nearest versions, newest first among equally near ones, one for each branch, such as 1.17, so that a
+	// branch's many releases don't crowd out the others
+	var versions []string
+	for _, cpe := range cpes {
+		if (vendor == "" || cpe.vendor == vendor) && !slices.Contains(versions, cpe.version) {
+			versions = append(versions, cpe.version)
+		}
+	}
+	slices.SortStableFunc(versions, func(a, b string) int {
+		sharedA, gapA := versionNearness(version, a)
+		sharedB, gapB := versionNearness(version, b)
+		return cmp.Or(cmp.Compare(sharedB, sharedA), cmp.Compare(gapA, gapB), compareVersions(b, a))
+	})
+	var near, branches []string
+	for _, v := range versions {
+		shared, _ := versionNearness(version, v)
+		parts := versionParts(v)
+		branch := strings.Join(parts[:min(shared+1, len(parts))], ".")
+		if slices.Contains(branches, branch) {
+			continue
+		}
+		branches = append(branches, branch)
+		near = append(near, v)
+		if len(near) == maxNearVersions {
+			break
+		}
+	}
+	return cvedbCPE{}, fmt.Sprintf("Shodan's CVEDB has no version %s of %s. The versions nearest it, nearest first, are %s. CVEDB "+
+		"writes versions as the product's CPEs do, such as 1.18.0 rather than 1.18.", version, product,
+		strings.Join(near, ", "))
+}
+
+// versionNearness says how near a version is to the one asked for: how many of their leading parts are the same,
+// such as 1 and 18 in 1.18 and 1.18.0, and how far apart the first part that differs is, as numbers when both are.
+// So the versions nearest 1.18 are 1.18.0, then 1.17 and 1.19, and only then 1.1.
+func versionNearness(asked, version string) (shared int, gap int) {
+	a, b := versionParts(asked), versionParts(version)
+	for shared < len(a) && shared < len(b) && strings.EqualFold(a[shared], b[shared]) {
+		shared++
+	}
+	if shared == len(a) || shared == len(b) {
+		return shared, 0
+	}
+	x, errX := strconv.Atoi(a[shared])
+	y, errY := strconv.Atoi(b[shared])
+	if errX != nil || errY != nil {
+		return shared, math.MaxInt
+	}
+	return shared, max(x-y, y-x)
 }
