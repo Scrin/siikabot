@@ -76,6 +76,12 @@ func useFakeInternet(t *testing.T, handlers map[string]http.HandlerFunc) *fakeIn
 	gitHubTexts.Lock()
 	gitHubTexts.texts = map[string]gitHubText{}
 	gitHubTexts.Unlock()
+	kevCache.Lock()
+	kevCache.entries = nil
+	kevCache.Unlock()
+	eolProducts.Lock()
+	eolProducts.products = nil
+	eolProducts.Unlock()
 	fingridDaysMutex.Lock()
 	fingridDays = map[string]fingridDay{}
 	fingridDaysMutex.Unlock()

@@ -65,6 +65,7 @@ func newToolRegistry() *llm.ToolRegistry {
 	registry.RegisterTool(llmtools.MessageStatsToolDefinition)
 	registry.RegisterTool(llmtools.SourceCodeToolDefinition)
 	registry.RegisterTool(llmtools.CalculateToolDefinition)
+	registry.RegisterTool(llmtools.SoftwareInfoToolDefinition)
 	return registry
 }
 

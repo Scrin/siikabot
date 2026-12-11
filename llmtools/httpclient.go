@@ -1,6 +1,7 @@
 package llmtools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -98,6 +99,10 @@ func statusCode(err error) int {
 
 // fetchOptions are what a request needs beyond its URL
 type fetchOptions struct {
+	// Method is the request's method, GET unless it says otherwise
+	Method string
+	// Body is the request's body, for a POST
+	Body []byte
 	// Header is sent with the request, besides the User-Agent
 	Header http.Header
 	// MaxBytes is the most of the body read. A larger body is an error. Zero means defaultMaxResponseBytes.
@@ -106,10 +111,19 @@ type fetchOptions struct {
 	Client *http.Client
 }
 
-// fetch GETs a URL as a tool does: with the tools' User-Agent, reading at most so much of the body. A response
-// that isn't 2xx is a *statusError, which a tool can tell apart from a failure to reach the host.
+// fetch GETs a URL as a tool does, or sends what options say: with the tools' User-Agent, reading at most so much
+// of the body. A response that isn't 2xx is a *statusError, which a tool can tell apart from a failure to reach the
+// host.
 func fetch(ctx context.Context, url string, options fetchOptions) (*fetched, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	method := options.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	var requestBody io.Reader
+	if options.Body != nil {
+		requestBody = bytes.NewReader(options.Body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, requestBody)
 	if err != nil {
 		log.Error().Ctx(ctx).Err(err).Str("url", url).Msg("Failed to create a tool's request")
 		return nil, fmt.Errorf("failed to create the request: %w", err)
