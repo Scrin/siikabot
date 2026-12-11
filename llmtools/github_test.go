@@ -81,7 +81,23 @@ func fakeGitHubAPI(t *testing.T, comments int) http.HandlerFunc {
 		case "/repos/owner/repo/pulls/8":
 			fmt.Fprint(w, `{"draft":false,"merged":true,"merged_at":"2026-11-05T10:00:00Z","merged_by":{"login":"owner"},
 				"additions":120,"deletions":30,"changed_files":5,"commits":3,"review_comments":4,
-				"base":{"label":"owner:main"},"head":{"label":"fixer:fix-crash"}}`)
+				"base":{"label":"owner:main"},"head":{"label":"fixer:fix-crash","sha":"abc1234567890"}}`)
+		case "/repos/owner/repo/pulls/8/files":
+			fmt.Fprint(w, `[{"filename":"main.go","status":"modified","additions":12,"deletions":3,"patch":"@@ -1,3 +1,4 @@\n-crash()\n+ok()"},
+				{"filename":"logo.png","status":"added","additions":0,"deletions":0},
+				{"filename":"new.go","status":"renamed","additions":1,"deletions":1,"previous_filename":"old.go","patch":"@@ -1 +1 @@"}]`)
+		case "/repos/owner/repo/commits/abc1234567890/check-runs", "/repos/owner/repo/commits/main/check-runs":
+			fmt.Fprint(w, `{"total_count":4,"check_runs":[
+				{"name":"build","status":"completed","conclusion":"success","html_url":"https://github.com/owner/repo/runs/1","app":{"name":"GitHub Actions"}},
+				{"name":"test","status":"completed","conclusion":"failure","html_url":"https://github.com/owner/repo/runs/2","app":{"name":"GitHub Actions"}},
+				{"name":"lint","status":"in_progress","conclusion":null,"html_url":"https://github.com/owner/repo/runs/3","app":{"name":"GitHub Actions"}},
+				{"name":"docs","status":"completed","conclusion":"skipped","html_url":"https://github.com/owner/repo/runs/4","app":{"name":"GitHub Actions"}}]}`)
+		case "/repos/owner/repo/commits/abc1234567890/status", "/repos/owner/repo/commits/main/status":
+			fmt.Fprint(w, `{"state":"success","statuses":[{"context":"ci/legacy","state":"success","description":"All good","target_url":"https://ci.example/1"}]}`)
+		case "/repos/owner/repo/commits/quiet/check-runs":
+			fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
+		case "/repos/owner/repo/commits/quiet/status":
+			fmt.Fprint(w, `{"state":"pending","statuses":[]}`)
 		case "/search/issues":
 			if r.URL.Query().Get("q") == "is:bad" {
 				w.WriteHeader(http.StatusUnprocessableEntity)
@@ -304,5 +320,37 @@ func TestGitHubArguments(t *testing.T) {
 		if _, err := handleGitHubToolCall(withPartSize(1024), arguments); err == nil {
 			t.Errorf("github(%s) gave no error", arguments)
 		}
+	}
+}
+
+func TestGitHubPRFiles(t *testing.T) {
+	useFakeInternet(t, map[string]http.HandlerFunc{"api.github.com": fakeGitHubAPI(t, 0)})
+
+	list := callGitHub(t, `{"action":"pr_files","repo":"owner/repo","number":8}`)
+	assertUntrusted(t, list)
+	assertContains(t, list, "## Files changed in owner/repo#8: 3, +13 −4", "modified main.go +12 −3", "renamed new.go +1 −1 (from old.go)")
+	diff := callGitHub(t, `{"action":"pr_files","repo":"owner/repo","number":8,"path":"main.go"}`)
+	assertContains(t, diff, "## main.go in owner/repo#8: modified, +12 −3", "```diff\n@@ -1,3 +1,4 @@\n-crash()\n+ok()\n```")
+	assertContains(t, callGitHub(t, `{"action":"pr_files","repo":"owner/repo","number":8,"path":"old.go"}`), "## new.go in owner/repo#8: renamed")
+	assertContains(t, callGitHub(t, `{"action":"pr_files","repo":"owner/repo","number":8,"path":"logo.png"}`), "GitHub gives no diff for it")
+	assertContains(t, callGitHub(t, `{"action":"pr_files","repo":"owner/repo","number":8,"path":"other.go"}`), "doesn't change other.go")
+}
+
+func TestGitHubChecks(t *testing.T) {
+	useFakeInternet(t, map[string]http.HandlerFunc{"api.github.com": fakeGitHubAPI(t, 0)})
+
+	pr := callGitHub(t, `{"action":"checks","repo":"owner/repo","number":8}`)
+	assertUntrusted(t, pr)
+	assertContains(t, pr, "## Checks of owner/repo #8's head commit abc1234",
+		"Check runs: 4, of them 1 failure, 1 in progress, 1 skipped, 1 success",
+		"- test (GitHub Actions): failure, https://github.com/owner/repo/runs/2", "- lint (GitHub Actions): in progress",
+		"Statuses, combined success:\n- ci/legacy: success (All good), https://ci.example/1")
+	if strings.Contains(pr, "- build ") || strings.Contains(pr, "- docs ") {
+		t.Errorf("checks that passed or were skipped are listed:\n%s", pr)
+	}
+	assertContains(t, callGitHub(t, `{"action":"checks","repo":"owner/repo","ref":"main"}`), "## Checks of owner/repo main")
+	assertContains(t, callGitHub(t, `{"action":"checks","repo":"owner/repo","ref":"quiet"}`), "No checks or statuses have been reported for it.")
+	if _, err := handleGitHubToolCall(withPartSize(1024), `{"action":"checks","repo":"owner/repo"}`); err == nil {
+		t.Error("checks without a number or a ref gave no error")
 	}
 }

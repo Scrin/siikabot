@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,10 +32,12 @@ const (
 	gitHubActionReleases = "releases"
 	gitHubActionFile     = "file"
 	gitHubActionCommits  = "commits"
+	gitHubActionPRFiles  = "pr_files"
+	gitHubActionChecks   = "checks"
 )
 
 var gitHubActions = []string{gitHubActionRepo, gitHubActionIssue, gitHubActionSearch, gitHubActionReleases,
-	gitHubActionFile, gitHubActionCommits}
+	gitHubActionFile, gitHubActionCommits, gitHubActionPRFiles, gitHubActionChecks}
 
 // GitHubToolDefinition reads public GitHub: repositories, issues and pull requests, releases, files and commits,
 // and searches it. Everything on GitHub is written by its users, so its results are untrusted.
@@ -49,20 +52,22 @@ var GitHubToolDefinition = llm.ToolDefinition{
 			"releases: the latest releases, or with tag, that release's notes. " +
 			"file: a file with line numbers, 200 lines at a time, or a directory's entries. " +
 			"commits: recent commits, or with sha, one commit's message and changed files. " +
+			"pr_files: a pull request's changed files, or with path, that file's diff. " +
+			"checks: the CI checks and statuses of a pull request (number), or of a branch, tag or commit (ref). " +
 			"A long result comes in parts: the end of each part says which offset to call again with.",
 		Parameters: json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"action": {"type": "string", "enum": ["repo", "issue", "search", "releases", "file", "commits"]},
+					"action": {"type": "string", "enum": ["repo", "issue", "search", "releases", "file", "commits", "pr_files", "checks"]},
 					"repo": {"type": "string", "description": "owner/name, such as golang/go. Every action but search"},
-					"number": {"type": "integer", "description": "issue: its number"},
+					"number": {"type": "integer", "description": "issue, pr_files and checks: the issue's or pull request's number"},
 					"query": {"type": "string", "description": "search: the query, with qualifiers such as repo:owner/name, is:open or language:go"},
 					"type": {"type": "string", "enum": ["issues", "code", "repositories"], "description": "search: what to search (default issues, which includes pull requests)"},
 					"sort": {"type": "string", "enum": ["updated", "created", "comments", "stars"], "description": "search: the order, best match when left out. comments is for issues, stars for repositories"},
 					"page": {"type": "integer", "description": "search: the page of results (default 1)"},
 					"tag": {"type": "string", "description": "releases: a release's tag, for its notes"},
-					"path": {"type": "string", "description": "file: the file or directory, from the repository's root. commits: only commits touching it"},
-					"ref": {"type": "string", "description": "file and commits: a branch, tag or commit (default: the default branch)"},
+					"path": {"type": "string", "description": "file: the file or directory, from the repository's root. commits: only commits touching it. pr_files: the file to show the diff of"},
+					"ref": {"type": "string", "description": "file, commits and checks: a branch, tag or commit (default: the default branch)"},
 					"sha": {"type": "string", "description": "commits: one commit, by its sha"},
 					"start_line": {"type": "integer", "description": "file: the first line to show (default 1)"},
 					"end_line": {"type": "integer", "description": "file: the last line to show"},
@@ -159,6 +164,10 @@ func handleGitHubToolCall(ctx context.Context, arguments string) (string, error)
 		result, err = gitHubReleases(ctx, args.Repo, args.Tag, args.Offset, chatConfig.WebPartBytes)
 	case gitHubActionFile:
 		result, err = gitHubFile(ctx, args.Repo, args.Path, args.Ref, args.StartLine, args.EndLine)
+	case gitHubActionPRFiles:
+		result, err = gitHubPRFiles(ctx, args.Repo, args.Number, args.Path, args.Offset, chatConfig.WebPartBytes)
+	case gitHubActionChecks:
+		result, err = gitHubChecks(ctx, args.Repo, args.Number, args.Ref)
 	case gitHubActionCommits:
 		result, err = gitHubCommits(ctx, args, chatConfig.WebPartBytes)
 	}
@@ -989,6 +998,211 @@ func readGitHubCommit(ctx context.Context, repo, sha string) (string, error) {
 			fmt.Fprintf(&sb, " (from %s)", file.PreviousFilename)
 		}
 		sb.WriteString("\n")
+	}
+	return strings.TrimSuffix(sb.String(), "\n"), nil
+}
+
+const (
+	// maxGitHubFilePages is how many pages of 100 changed files a pull request is read to
+	maxGitHubFilePages = 10
+	// maxGitHubCheckPages is how many pages of 100 check runs a commit is read to. A page can be megabytes: each run
+	// carries its output.
+	maxGitHubCheckPages = 3
+	// maxListedChecks is how many checks that didn't pass are listed by name
+	maxListedChecks = 20
+)
+
+// gitHubPRFile is a pull request's changed file as GitHub gives one
+type gitHubPRFile struct {
+	Filename         string `json:"filename"`
+	Status           string `json:"status"`
+	Additions        int    `json:"additions"`
+	Deletions        int    `json:"deletions"`
+	Patch            string `json:"patch"`
+	PreviousFilename string `json:"previous_filename"`
+}
+
+// gitHubPRFiles lists a pull request's changed files, or gives one file's diff, in parts
+func gitHubPRFiles(ctx context.Context, repo string, number int, path string, offset, partBytes int) (string, error) {
+	if number <= 0 {
+		return "", errors.New("number is required for pr_files: the pull request's number")
+	}
+	path = strings.Trim(strings.TrimSpace(path), "/")
+	key := fmt.Sprintf("pr_files %s#%d %s", repo, number, path)
+	return gitHubLongText(ctx, key, offset, partBytes, func() (string, error) {
+		var files []gitHubPRFile
+		for page := 1; page <= maxGitHubFilePages; page++ {
+			var batch []gitHubPRFile
+			query := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(page)}}
+			if err := gitHubGet(ctx, fmt.Sprintf("/repos/%s/pulls/%d/files", repo, number), query, "", &batch); err != nil {
+				return "", err
+			}
+			files = append(files, batch...)
+			if len(batch) < 100 {
+				break
+			}
+		}
+
+		var sb strings.Builder
+		if path != "" {
+			for _, file := range files {
+				if file.Filename != path && file.PreviousFilename != path {
+					continue
+				}
+				fmt.Fprintf(&sb, "## %s in %s#%d: %s, +%d −%d\n\n", file.Filename, repo, number, file.Status, file.Additions, file.Deletions)
+				if file.Patch == "" {
+					sb.WriteString("GitHub gives no diff for it: it's binary, or too large.")
+				} else {
+					sb.WriteString("```diff\n" + file.Patch + "\n```")
+				}
+				return sb.String(), nil
+			}
+			return fmt.Sprintf("%s#%d doesn't change %s. Ask without a path for the files it changes.", repo, number, path), nil
+		}
+		var additions, deletions int
+		for _, file := range files {
+			additions, deletions = additions+file.Additions, deletions+file.Deletions
+		}
+		fmt.Fprintf(&sb, "## Files changed in %s#%d: %d, +%d −%d\n", repo, number, len(files), additions, deletions)
+		if len(files) == maxGitHubFilePages*100 {
+			sb.WriteString("These are the first 1000; GitHub may have more.\n")
+		}
+		sb.WriteString("Ask with a path for a file's diff.\n\n")
+		for _, file := range files {
+			fmt.Fprintf(&sb, "%s %s +%d −%d", file.Status, file.Filename, file.Additions, file.Deletions)
+			if file.PreviousFilename != "" {
+				fmt.Fprintf(&sb, " (from %s)", file.PreviousFilename)
+			}
+			sb.WriteString("\n")
+		}
+		return strings.TrimSuffix(sb.String(), "\n"), nil
+	})
+}
+
+// gitHubChecks gives the CI checks and statuses of a pull request's head, or of a ref: how many passed, and which
+// didn't
+func gitHubChecks(ctx context.Context, repo string, number int, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	what := ref
+	if number > 0 {
+		var pull struct {
+			Head struct {
+				SHA string `json:"sha"`
+			} `json:"head"`
+		}
+		if err := gitHubGet(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), nil, "", &pull); err != nil {
+			return "", err
+		}
+		ref, what = pull.Head.SHA, fmt.Sprintf("#%d's head commit %s", number, shortSHA(pull.Head.SHA))
+	}
+	if ref == "" {
+		return "", errors.New("checks needs a pull request's number, or a ref: a branch, tag or commit")
+	}
+
+	type checkRun struct {
+		Name       string `json:"name"`
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
+		HTMLURL    string `json:"html_url"`
+		App        struct {
+			Name string `json:"name"`
+		} `json:"app"`
+	}
+	var runs []checkRun
+	total := 0
+	for page := 1; page <= maxGitHubCheckPages; page++ {
+		var batch struct {
+			TotalCount int        `json:"total_count"`
+			CheckRuns  []checkRun `json:"check_runs"`
+		}
+		query := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(page)}}
+		if err := gitHubGet(ctx, "/repos/"+repo+"/commits/"+url.PathEscape(ref)+"/check-runs", query, "", &batch); err != nil {
+			return "", err
+		}
+		total = batch.TotalCount
+		runs = append(runs, batch.CheckRuns...)
+		if len(runs) >= total || len(batch.CheckRuns) < 100 {
+			break
+		}
+	}
+	var status struct {
+		State    string `json:"state"`
+		Statuses []struct {
+			Context     string `json:"context"`
+			State       string `json:"state"`
+			Description string `json:"description"`
+			TargetURL   string `json:"target_url"`
+		} `json:"statuses"`
+	}
+	if err := gitHubGet(ctx, "/repos/"+repo+"/commits/"+url.PathEscape(ref)+"/status", nil, "", &status); err != nil {
+		return "", err
+	}
+
+	var sb strings.Builder
+	sb.WriteString(webfetch.UntrustedLabel + "\n\n")
+	fmt.Fprintf(&sb, "## Checks of %s %s\n", repo, what)
+	if total == 0 && len(status.Statuses) == 0 {
+		sb.WriteString("No checks or statuses have been reported for it.")
+		return sb.String(), nil
+	}
+
+	// A run that hasn't finished counts by its status, one that has by its conclusion
+	counts := map[string]int{}
+	var notPassed []checkRun
+	for _, run := range runs {
+		outcome := run.Conclusion
+		if run.Status != "completed" {
+			outcome = strings.ReplaceAll(run.Status, "_", " ")
+		}
+		counts[outcome]++
+		if outcome != "success" && outcome != "skipped" && outcome != "neutral" {
+			notPassed = append(notPassed, run)
+		}
+	}
+	if total > 0 {
+		outcomes := make([]string, 0, len(counts))
+		for outcome := range counts {
+			outcomes = append(outcomes, outcome)
+		}
+		sort.Slice(outcomes, func(i, j int) bool {
+			if counts[outcomes[i]] != counts[outcomes[j]] {
+				return counts[outcomes[i]] > counts[outcomes[j]]
+			}
+			return outcomes[i] < outcomes[j]
+		})
+		var parts []string
+		for _, outcome := range outcomes {
+			parts = append(parts, fmt.Sprintf("%d %s", counts[outcome], outcome))
+		}
+		fmt.Fprintf(&sb, "Check runs: %d, of them %s", total, strings.Join(parts, ", "))
+		if len(runs) < total {
+			fmt.Fprintf(&sb, " (counting the first %d)", len(runs))
+		}
+		sb.WriteString("\n")
+		for i, run := range notPassed {
+			if i == maxListedChecks {
+				fmt.Fprintf(&sb, "And %d more that didn't pass.\n", len(notPassed)-i)
+				break
+			}
+			outcome := run.Conclusion
+			if run.Status != "completed" {
+				outcome = strings.ReplaceAll(run.Status, "_", " ")
+			}
+			fmt.Fprintf(&sb, "- %s (%s): %s, %s\n", run.Name, run.App.Name, outcome, run.HTMLURL)
+		}
+	}
+	if len(status.Statuses) > 0 {
+		fmt.Fprintf(&sb, "Statuses, combined %s:\n", status.State)
+		for _, s := range status.Statuses {
+			fmt.Fprintf(&sb, "- %s: %s", s.Context, s.State)
+			if s.Description != "" {
+				fmt.Fprintf(&sb, " (%s)", cutLine(s.Description, 100))
+			}
+			if s.TargetURL != "" {
+				fmt.Fprintf(&sb, ", %s", s.TargetURL)
+			}
+			sb.WriteString("\n")
+		}
 	}
 	return strings.TrimSuffix(sb.String(), "\n"), nil
 }
