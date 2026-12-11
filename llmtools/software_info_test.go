@@ -60,6 +60,8 @@ func softwareServices(t *testing.T, osvQueries *[]string) map[string]http.Handle
 				file("cvedb-cpes-nginx.json")(w, r)
 			case r.URL.Path == "/cpes" && query.Get("product") == "http_server":
 				file("cvedb-cpes-http_server.json")(w, r)
+			case r.URL.Path == "/cpes" && query.Get("product") == "openssh":
+				file("cvedb-cpes-openssh.json")(w, r)
 			case r.URL.Path == "/cpes":
 				w.WriteHeader(http.StatusNotFound)
 				file("cvedb-cpes-unknown.json")(w, r)
@@ -67,6 +69,8 @@ func softwareServices(t *testing.T, osvQueries *[]string) map[string]http.Handle
 				file("cvedb-cves-apache-http_server-2.4.49.json")(w, r)
 			case r.URL.Path == "/cves" && query.Get("cpe23") == "cpe:2.3:a:f5:nginx:1.18.0":
 				file("cvedb-cves-f5-nginx-1.18.0.json")(w, r)
+			case r.URL.Path == "/cves" && query.Get("cpe23") == "cpe:2.3:a:openbsd:openssh:8.9":
+				file("cvedb-cves-openbsd-openssh-8.9.json")(w, r)
 			default:
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"cves": []}`))
@@ -280,6 +284,44 @@ func TestSoftwareProductVulnerabilities(t *testing.T) {
 		`{"kind":"product_vulnerabilities","version":"1.18.0"}`} {
 		if _, err := handleSoftwareInfoToolCall(context.Background(), arguments); err == nil {
 			t.Errorf("%s gave no error", arguments)
+		}
+	}
+}
+
+// A banner gives OpenSSH's version as 8.9p1, its portable release, where CVEDB lists 8.9: the result says it's 8.9's
+// CVEs. Another version, such as 8.9.1, isn't taken for 8.9.
+func TestSoftwareProductVulnerabilitiesWithASuffix(t *testing.T) {
+	var queries []string
+	useFakeInternet(t, softwareServices(t, &queries))
+
+	for range 2 {
+		// The second time, from what's kept, says so too
+		openssh := callSoftware(t, `{"kind":"product_vulnerabilities","product":"openssh","version":"8.9p1"}`)
+		if !strings.HasPrefix(openssh, webfetch.UntrustedLabel+"\n\nShodan's CVEDB lists openssh 8.9p1 as 8.9, so these are the CVEs of 8.9.\n") {
+			t.Errorf("the result doesn't say it's 8.9's CVEs:\n%s", openssh)
+		}
+		assertContains(t, openssh, "**CVEs of openbsd openssh 8.9 in Shodan's CVEDB: 36**", "- CVE-2024-6387 (")
+	}
+	assertContains(t, callSoftware(t, `{"kind":"product_vulnerabilities","product":"openssh","version":"8.9.1"}`),
+		"has no version 8.9.1 of openssh")
+}
+
+func TestVersionWithSuffix(t *testing.T) {
+	for _, test := range []struct {
+		asked, listed string
+		want          bool
+	}{
+		{"8.9p1", "8.9", true},
+		{"1.18.0-1ubuntu1", "1.18.0", true},
+		{"2.4.49-RC1", "2.4.49", true},
+		{"8.9.1", "8.9", false},
+		{"8.91", "8.9", false},
+		{"8.9", "8.9", false},
+		{"8.8p1", "8.9", false},
+		{"8.9p1", "", false},
+	} {
+		if got := versionWithSuffix(test.asked, test.listed); got != test.want {
+			t.Errorf("versionWithSuffix(%q, %q) = %v, want %v", test.asked, test.listed, got, test.want)
 		}
 	}
 }

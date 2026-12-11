@@ -811,6 +811,21 @@ func productVulnerabilities(ctx context.Context, args softwareArgs) (string, err
 	if miss != "" {
 		return miss, nil
 	}
+	result, err := cvedbVersionCVEs(ctx, product, cpe)
+	if err != nil || strings.EqualFold(cpe.version, version) {
+		return result, err
+	}
+	// The version was asked for with a suffix CVEDB leaves out, such as OpenSSH's portable p1
+	note := fmt.Sprintf("Shodan's CVEDB lists %s %s as %s, so these are the CVEs of %s.\n", product, version,
+		cpe.version, cpe.version)
+	if rest, ok := strings.CutPrefix(result, webfetch.UntrustedLabel+"\n\n"); ok {
+		return webfetch.UntrustedLabel + "\n\n" + note + rest, nil
+	}
+	return note + result, nil
+}
+
+// cvedbVersionCVEs gives the CVEs of a version of a product, as CVEDB lists them for its CPE
+func cvedbVersionCVEs(ctx context.Context, product string, cpe cvedbCPE) (string, error) {
 	if cached, ok := cvedbCVEs.get(cpe.cpe); ok {
 		return cached, nil
 	}
@@ -819,7 +834,7 @@ func productVulnerabilities(ctx context.Context, args softwareArgs) (string, err
 	var answer struct {
 		CVEs []cvedbCVE `json:"cves"`
 	}
-	err = getJSON(ctx, cvedbAPI+"cves?"+url.Values{"cpe23": {cpe.cpe}}.Encode(),
+	err := getJSON(ctx, cvedbAPI+"cves?"+url.Values{"cpe23": {cpe.cpe}}.Encode(),
 		fetchOptions{Client: slowHTTPClient, MaxBytes: maxSoftwareBytes}, &answer)
 	if err != nil && statusCode(err) != http.StatusNotFound {
 		return "", fmt.Errorf("failed to ask Shodan's CVEDB: %w", err)
@@ -912,7 +927,8 @@ func cvedbProductCPEs(ctx context.Context, product string) ([]cvedbCPE, string, 
 }
 
 // cvedbChooseCPE finds the CPE of a version of a product. A vendor is needed only when several have the version; a
-// version or vendor that isn't there is explained, with the ones that are.
+// version or vendor that isn't there is explained, with the ones that are. A version with a suffix CVEDB leaves out,
+// such as OpenSSH's portable 8.9p1 or a distribution's 1.18.0-1ubuntu1, is the version it lists: 8.9 or 1.18.0.
 func cvedbChooseCPE(product, version, vendor string, cpes []cvedbCPE) (cvedbCPE, string) {
 	var vendors []string
 	for _, cpe := range cpes {
@@ -928,12 +944,27 @@ func cvedbChooseCPE(product, version, vendor string, cpes []cvedbCPE) (cvedbCPE,
 
 	var matches []cvedbCPE
 	var withVersion []string
-	for _, cpe := range cpes {
-		if strings.EqualFold(cpe.version, version) && (vendor == "" || cpe.vendor == vendor) {
-			matches = append(matches, cpe)
-			if !slices.Contains(withVersion, cpe.vendor) {
-				withVersion = append(withVersion, cpe.vendor)
+	collect := func(listed string) {
+		for _, cpe := range cpes {
+			if strings.EqualFold(cpe.version, listed) && (vendor == "" || cpe.vendor == vendor) {
+				matches = append(matches, cpe)
+				if !slices.Contains(withVersion, cpe.vendor) {
+					withVersion = append(withVersion, cpe.vendor)
+				}
 			}
+		}
+	}
+	collect(version)
+	if len(matches) == 0 {
+		longest := ""
+		for _, cpe := range cpes {
+			if (vendor == "" || cpe.vendor == vendor) && versionWithSuffix(version, cpe.version) &&
+				len(cpe.version) > len(longest) {
+				longest = cpe.version
+			}
+		}
+		if longest != "" {
+			collect(longest)
 		}
 	}
 	switch {
@@ -994,4 +1025,14 @@ func versionNearness(asked, version string) (shared int, gap int) {
 		return shared, math.MaxInt
 	}
 	return shared, max(x-y, y-x)
+}
+
+// versionWithSuffix reports whether a version is a listed one followed by a suffix of its own: 8.9p1 is 8.9, and
+// 1.18.0-1ubuntu1 is 1.18.0, but 8.9.1 and 8.91 are other versions than 8.9
+func versionWithSuffix(asked, listed string) bool {
+	if listed == "" || len(asked) <= len(listed) || !strings.EqualFold(asked[:len(listed)], listed) {
+		return false
+	}
+	next := asked[len(listed)]
+	return next != '.' && (next < '0' || next > '9')
 }
