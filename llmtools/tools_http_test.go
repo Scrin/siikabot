@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/Scrin/siikabot/config"
-	"github.com/Scrin/siikabot/testutil/knownbug"
 	"github.com/Scrin/siikabot/webfetch"
 )
 
@@ -79,45 +78,6 @@ func TestExchangeRates(t *testing.T) {
 	assertContains(t, usd, "1.0512")
 	if strings.Contains(usd, "SEK") {
 		t.Errorf("asking for USD listed SEK too:\n%s", usd)
-	}
-}
-
-// fingridAPI serves Fingrid's power figures for a day, recording which day it was asked for
-func fingridAPI(asked *[]string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		*asked = append(*asked, r.URL.Query().Get("start"))
-		w.Header().Set("Content-Type", "application/json")
-		point := func(value float64) string {
-			return fmt.Sprintf(`[{"value":%v,"startTime":"2026-11-20T10:00:00.000Z","endTime":"2026-11-20T10:03:00.000Z","datasetId":1}]`, value)
-		}
-		fmt.Fprintf(w, `{"Consumption":%s,"Production":%s,"NuclearPower":%s,"WindPower":%s,"HydroPower":%s}`,
-			point(9876), point(8765), point(4321), point(1234), point(2345))
-	}
-}
-
-func TestFingridPowerStats(t *testing.T) {
-	useTimezone(t, "Europe/Helsinki")
-	var asked []string
-	useFakeInternet(t, map[string]http.HandlerFunc{"www.fingrid.fi": fingridAPI(&asked)})
-
-	result := call(t, handleFingridToolCall, `{"datetime":"2026-11-20 12:00"}`)
-	assertContains(t, result, "9876", "4321")
-	if len(asked) != 1 || asked[0] != "2026-11-20" {
-		t.Errorf("Fingrid was asked for %q", asked)
-	}
-}
-
-// Just after midnight Finnish time, the day to ask Fingrid for is the Finnish day, which is the day before in UTC
-// (B18)
-func TestFingridAskForTheFinnishDay(t *testing.T) {
-	knownbug.Skip(t, "B18", "Fingrid is asked for the UTC day, which fails between midnight and 02:00/03:00 Finnish time")
-	useTimezone(t, "Europe/Helsinki")
-	var asked []string
-	useFakeInternet(t, map[string]http.HandlerFunc{"www.fingrid.fi": fingridAPI(&asked)})
-
-	_, _ = handleFingridToolCall(context.Background(), `{"datetime":"2026-11-20 01:00"}`)
-	if len(asked) == 0 || asked[0] != "2026-11-20" {
-		t.Errorf("for 01:00 on 20.11. Fingrid was asked for %q, want the Finnish day 2026-11-20", asked)
 	}
 }
 

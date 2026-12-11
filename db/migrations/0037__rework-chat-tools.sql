@@ -10,6 +10,7 @@ BEGIN;
 --   reverse lookups
 -- - whois_lookup reads the registries' RDAP records, with routing for addresses and AS numbers, and WHOIS only
 --   where a registry has no RDAP
+-- - get_fingrid_power_stats takes a moment or a range, and shows battery discharging, CO2 and forecasts
 -- Stored turns hold calls and results in the old forms, so every room starts over, exactly as if !chat reset
 -- had been run everywhere. The tables that hang off chat_history go with it, since PostgreSQL won't truncate a
 -- table others reference on its own. Reminders, memories, the bot's memories of rooms, room_memory_progress

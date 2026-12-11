@@ -76,6 +76,9 @@ func useFakeInternet(t *testing.T, handlers map[string]http.HandlerFunc) *fakeIn
 	gitHubTexts.Lock()
 	gitHubTexts.texts = map[string]gitHubText{}
 	gitHubTexts.Unlock()
+	fingridDaysMutex.Lock()
+	fingridDays = map[string]fingridDay{}
+	fingridDaysMutex.Unlock()
 	rdapBootstraps.Lock()
 	rdapBootstraps.files = map[string]rdapBootstrapFile{}
 	rdapBootstraps.Unlock()
