@@ -1,0 +1,526 @@
+{
+  "query": "synapse admin api delete room",
+  "results": [
+    {
+      "template": "default.html",
+      "title": "Delete a room (Admin API) #6425 - matrix-org/synapse - GitHub",
+      "content": "Nov 27, 2019 · Server admins are requesting a way to \"delete rooms\" and it would be good to create some tooling to help with this. It is possible that this could just be a call to the \"room shutdown\" API (currently undocumented?) followed by a call to \"room purge\" admin API?",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn%3AANd9GcSGZ9wipbGGPQV3wP0AdWGweGUCPJ79SEBtzIYlhAhvQadNPdvKOnTW2qZE",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "yahoo",
+        "google cse"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        2,
+        4
+      ],
+      "score": 1.5,
+      "category": "general",
+      "url": "https://github.com/matrix-org/synapse/issues/6425",
+      "engine": "google cse",
+      "parsed_url": [
+        "https",
+        "github.com",
+        "/matrix-org/synapse/issues/6425",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Managing a Room: Advanced Room Management - Docs - Element",
+      "content": "If you do not have permissions yourself, contact a current Admin for the room and get them to follow these steps to promote you. ... Admins cannot remove admin ...",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn%3AANd9GcSpS90b_cLcLsPOvX4k-HnULvIXrc1Mw5w5J3XV3a63S-wAGDQd4cfn5Hkb",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "google cse"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        5
+      ],
+      "score": 0.2,
+      "category": "general",
+      "url": "https://docs.element.io/latest/element-support/matrix-rooms/managing-a-room-advanced-room-management/",
+      "engine": "google cse",
+      "parsed_url": [
+        "https",
+        "docs.element.io",
+        "/latest/element-support/matrix-rooms/managing-a-room-advanced-room-management/",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Add an Admin API to forget all rooms with 0 local members #17812",
+      "content": "10.10.2024 ... An Admin API to forget all local rooms with 0 local members would solve this and allow you to easily clean up old unused rooms after enabling ...",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn%3AANd9GcS5rNe9vMtDCJr4lSnRQ6wMG4PXCHQD6w0OeJUEoTcn3ZdUTtwShloGlt8C",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "google cse"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        6
+      ],
+      "score": 0.16666666666666666,
+      "category": "general",
+      "url": "https://github.com/element-hq/synapse/issues/17812",
+      "engine": "google cse",
+      "parsed_url": [
+        "https",
+        "github.com",
+        "/element-hq/synapse/issues/17812",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Purge Rooms - Synapse",
+      "content": "This API will remove all trace of a room from your ... POST /_synapse/admin/v1/purge_room { \" room_id \" : \" !room:id \" }",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "mojeek"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        1
+      ],
+      "score": 1.0,
+      "category": "general",
+      "url": "https://matrix-org.github.io/synapse/v1.37/admin_api/purge_room.html",
+      "engine": "mojeek",
+      "parsed_url": [
+        "https",
+        "matrix-org.github.io",
+        "/synapse/v1.37/admin_api/purge_room.html",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Rooms - Synapse - GitHub Pages",
+      "content": "The Delete Room admin API allows server admins to remove rooms from the server and block these rooms. Shuts down a room. Moves all local users and room aliases ...",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "google cse"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        1
+      ],
+      "score": 1.0,
+      "category": "general",
+      "url": "https://element-hq.github.io/synapse/latest/admin_api/rooms.html",
+      "engine": "google cse",
+      "parsed_url": [
+        "https",
+        "element-hq.github.io",
+        "/synapse/latest/admin_api/rooms.html",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Rooms - Synapse",
+      "content": "If set, a new room will be created with this user ID as the creator and admin, and all users in the old room will be moved into that room. If not set, no new room will be created and the users will just be removed from the old room.",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "yahoo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        1
+      ],
+      "score": 1.0,
+      "category": "general",
+      "url": "https://matrix-org.github.io/synapse/v1.46/admin_api/rooms.html",
+      "engine": "yahoo",
+      "parsed_url": [
+        "https",
+        "matrix-org.github.io",
+        "/synapse/v1.46/admin_api/rooms.html",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Matrix.org - Synapse 1.34.0 released",
+      "content": "17.5.2021 ... We've also marked the v1 room deletion Admin API as deprecated. Instead of sending a POST to a path ending in /delete , administrators are ...",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "google cse",
+        "mojeek"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        5,
+        10
+      ],
+      "score": 0.6000000000000001,
+      "category": "general",
+      "url": "https://matrix.org/blog/2021/05/17/synapse-1-34-0-released/",
+      "engine": "mojeek",
+      "parsed_url": [
+        "https",
+        "matrix.org",
+        "/blog/2021/05/17/synapse-1-34-0-released/",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Shutdown Room - Synapse",
+      "content": "POST /_synapse/admin/v1/shutdown_room/!somebadroom%3Aexample.com { \" new_room_user_id \" : \" @someuser:example.com \" , \" room ...",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "mojeek"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        2
+      ],
+      "score": 0.5,
+      "category": "general",
+      "url": "https://matrix-org.github.io/synapse/v1.37/admin_api/shutdown_room.html",
+      "engine": "mojeek",
+      "parsed_url": [
+        "https",
+        "matrix-org.github.io",
+        "/synapse/v1.37/admin_api/shutdown_room.html",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "rooms-admin-api-delete-and-block.md - GitHub",
+      "content": "The delete room API removes a room from your server and can block it. It shuts the room down, and either moves local users and aliases to a new room (when new_room_user_id is set) or simply makes local users leave.",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "yahoo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        2
+      ],
+      "score": 0.5,
+      "category": "general",
+      "url": "https://github.com/Wavefront-Labs/skills-library/blob/main/skills/computing-software/collaboration-platform-administration/matrix-synapse/rooms-admin-api-delete-and-block.md",
+      "engine": "yahoo",
+      "parsed_url": [
+        "https",
+        "github.com",
+        "/Wavefront-Labs/skills-library/blob/main/skills/computing-software/collaboration-platform-administration/matrix-synapse/rooms-admin-api-delete-and-block.md",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Delete Group - Synapse",
+      "content": "This API lets a server admin delete a local group. ... you will need to authenticate by providing an access_token for a server admin: see Admin API ...",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "mojeek"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        3
+      ],
+      "score": 0.3333333333333333,
+      "category": "general",
+      "url": "https://matrix-org.github.io/synapse/v1.37/admin_api/delete_group.html",
+      "engine": "mojeek",
+      "parsed_url": [
+        "https",
+        "matrix-org.github.io",
+        "/synapse/v1.37/admin_api/delete_group.html",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Rooms - Synapse",
+      "content": "Delete Room API ... The Delete Room admin API allows server admins to remove rooms from server and block these rooms. Shuts down a room. Moves all local users and ...",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "google cse"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        3
+      ],
+      "score": 0.3333333333333333,
+      "category": "general",
+      "url": "https://matrix-org.github.io/synapse/v1.41/admin_api/rooms.html",
+      "engine": "google cse",
+      "parsed_url": [
+        "https",
+        "matrix-org.github.io",
+        "/synapse/v1.41/admin_api/rooms.html",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Rooms - Synapse - GitHub Pages",
+      "content": "This version works synchronously. That means you only get the response once the server hasfinished the action, which may take a long time. If you request the same actiona second time, and the server has not finished the first one, the second request will block.This is fixed in version 2 of this API. The parameters are the same in both APIs.This API...",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "yahoo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        3
+      ],
+      "score": 0.3333333333333333,
+      "category": "general",
+      "url": "https://matrix-org.github.io/synapse/latest/admin_api/rooms.html",
+      "engine": "yahoo",
+      "parsed_url": [
+        "https",
+        "matrix-org.github.io",
+        "/synapse/latest/admin_api/rooms.html",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Purge History - Synapse",
+      "content": "Note that Synapse requires at least one message in each room, so it will never delete the last message in a room. ... synapse/admin/v1/purge_history/ ...",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "mojeek"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        4
+      ],
+      "score": 0.25,
+      "category": "general",
+      "url": "https://matrix-org.github.io/synapse/develop/admin_api/purge_history_api.html",
+      "engine": "mojeek",
+      "parsed_url": [
+        "https",
+        "matrix-org.github.io",
+        "/synapse/develop/admin_api/purge_history_api.html",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Room Commands - synadm - Read the Docs",
+      "content": "By default, the v2 API is used, which will return a delete_id and delete the room asynchronously instead of waiting for a room to be deleted (the v1 API will ...",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "google cse"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        4
+      ],
+      "score": 0.25,
+      "category": "general",
+      "url": "https://synadm.readthedocs.io/en/latest/synadm.cli.room.html",
+      "engine": "google cse",
+      "parsed_url": [
+        "https",
+        "synadm.readthedocs.io",
+        "/en/latest/synadm.cli.room.html",
+        "",
+        "",
+        ""
+      ]
+    }
+  ],
+  "answers": [],
+  "corrections": [],
+  "infoboxes": [],
+  "suggestions": [
+    "synapse admin api delete room id",
+    "synapse admin api delete room key"
+  ],
+  "unresponsive_engines": [
+    [
+      "duckduckgo",
+      "access denied"
+    ]
+  ]
+}

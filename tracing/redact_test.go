@@ -35,21 +35,20 @@ func attrOf(t *testing.T, span sdktrace.ReadOnlySpan, key string) string {
 	return ""
 }
 
-// TestGoogleSearchKeyNeverReachesAnExporter is the regression test for the leak.
+// TestAPIKeyNeverReachesAnExporter is the regression test for a leak: the web search once sent its key in
+// the URL, as many APIs take it.
 //
-// It builds the URL the way web_search.go does rather than a hand-written one, so a change to how
-// that request is assembled is caught here. otelhttp records url.full verbatim — it strips only the
+// otelhttp records url.full verbatim — it strips only the
 // userinfo component of a URL, never the query — so without the redactor the key is written into
 // the span in plaintext and kept for Tempo's whole retention period.
-func TestGoogleSearchKeyNeverReachesAnExporter(t *testing.T) {
-	const apiKey = "AIzaSyD-SUPER-SECRET-KEY-VALUE"
+func TestAPIKeyNeverReachesAnExporter(t *testing.T) {
+	const apiKey = "SUPER-SECRET-KEY-VALUE"
 
 	params := url.Values{}
 	params.Add("q", "what is the weather in Espoo")
 	params.Add("key", apiKey)
-	params.Add("cx", "search-engine-id")
-	params.Add("num", "10")
-	requestURL := fmt.Sprintf("https://www.googleapis.com/customsearch/v1?%s", params.Encode())
+	params.Add("lang", "fi-FI")
+	requestURL := fmt.Sprintf("https://api.example.com/search/v1?%s", params.Encode())
 
 	provider, recorder := recordingProvider()
 	_, span := provider.Tracer("test").Start(context.Background(), "HTTP GET",
@@ -70,7 +69,7 @@ func TestGoogleSearchKeyNeverReachesAnExporter(t *testing.T) {
 	}
 
 	// The rest of the URL has to survive, or the span stops being useful for debugging
-	for _, want := range []string{"www.googleapis.com", "customsearch/v1", "search-engine-id"} {
+	for _, want := range []string{"api.example.com", "search/v1", "fi-FI"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("redaction removed %q, which is not a secret: %s", want, got)
 		}
@@ -156,7 +155,7 @@ func TestRedactQueryFallsBackWhenUnparseable(t *testing.T) {
 // TestRedactURLIsSharedWithLogging verifies the exported helper applies the same rules, so a URL
 // cannot be safe in a trace and unsafe in a log line — which is how this leak reached two places
 func TestRedactURLIsSharedWithLogging(t *testing.T) {
-	got := RedactURL("https://www.googleapis.com/customsearch/v1?key=SECRET&q=x")
+	got := RedactURL("https://api.example.com/search/v1?key=SECRET&q=x")
 	if strings.Contains(got, "SECRET") {
 		t.Errorf("RedactURL left the secret in place: %s", got)
 	}

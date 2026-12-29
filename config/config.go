@@ -34,8 +34,6 @@ var (
 	PickleKey                = ""
 	ConsoleOutput            = false
 	Timezone                 = ""
-	GoogleAPIKey             = ""
-	GoogleSearchEngineID     = ""
 	AlertmanagerUser         = ""
 	AlertmanagerPassword     = ""
 	TempoEndpoint            = ""
@@ -43,6 +41,11 @@ var (
 	TempoPassword            = ""
 	SourceURL                = ""
 	FrontendURL              = ""
+	// SearXNGURL is the base URL of the SearXNG the web_search tool searches with, without a trailing slash.
+	// SearXNGUser and SearXNGPassword are its login, sent as basic auth.
+	SearXNGURL      = ""
+	SearXNGUser     = ""
+	SearXNGPassword = ""
 	// GitHubToken is a token for GitHub's API, which the github tool reads public GitHub with. It needs no
 	// permissions: it raises the rate limit from 60 requests an hour to 5000, and lets the tool search code.
 	GitHubToken = ""
@@ -63,8 +66,9 @@ func loadConfig() error {
 	PickleKey = os.Getenv("SIIKABOT_PICKLE_KEY")
 	ConsoleOutput = os.Getenv("SIIKABOT_CONSOLE_OUTPUT") == "true"
 	Timezone = os.Getenv("SIIKABOT_TIMEZONE")
-	GoogleAPIKey = os.Getenv("SIIKABOT_GOOGLE_API_KEY")
-	GoogleSearchEngineID = os.Getenv("SIIKABOT_GOOGLE_SEARCH_ENGINE_ID")
+	SearXNGURL = strings.TrimRight(os.Getenv("SIIKABOT_SEARXNG_URL"), "/")
+	SearXNGUser = os.Getenv("SIIKABOT_SEARXNG_USER")
+	SearXNGPassword = os.Getenv("SIIKABOT_SEARXNG_PASSWORD")
 	AlertmanagerUser = os.Getenv("SIIKABOT_ALERTMANAGER_USER")
 	AlertmanagerPassword = os.Getenv("SIIKABOT_ALERTMANAGER_PASSWORD")
 	TempoEndpoint = os.Getenv("SIIKABOT_TEMPO_ENDPOINT")
@@ -118,11 +122,17 @@ func loadConfig() error {
 	if Timezone == "" {
 		return fmt.Errorf("SIIKABOT_TIMEZONE is not set")
 	}
-	if GoogleAPIKey == "" {
-		return fmt.Errorf("SIIKABOT_GOOGLE_API_KEY is not set")
+	if SearXNGURL == "" {
+		return fmt.Errorf("SIIKABOT_SEARXNG_URL is not set")
 	}
-	if GoogleSearchEngineID == "" {
-		return fmt.Errorf("SIIKABOT_GOOGLE_SEARCH_ENGINE_ID is not set")
+	if err := checkHTTPURL("SIIKABOT_SEARXNG_URL", SearXNGURL); err != nil {
+		return err
+	}
+	if SearXNGUser == "" {
+		return fmt.Errorf("SIIKABOT_SEARXNG_USER is not set")
+	}
+	if SearXNGPassword == "" {
+		return fmt.Errorf("SIIKABOT_SEARXNG_PASSWORD is not set")
 	}
 	if AlertmanagerUser == "" {
 		return fmt.Errorf("SIIKABOT_ALERTMANAGER_USER is not set")

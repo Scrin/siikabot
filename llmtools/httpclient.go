@@ -41,6 +41,15 @@ var slowHTTPClient = &http.Client{
 	Transport: testhooks.Transport(otelhttp.NewTransport(http.DefaultTransport)),
 }
 
+// searxngClient is for the bot's SearXNG, and never follows a redirect. SearXNG redirects a query that holds one of
+// its commands to a site the query names, with the query in the URL. A redirect is a *statusError instead, and what
+// was searched for goes nowhere else.
+var searxngClient = &http.Client{
+	Timeout:       toolHTTPTimeout,
+	Transport:     testhooks.Transport(otelhttp.NewTransport(http.DefaultTransport)),
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 // guardedHTTPClient is for requests to hosts a stranger can choose, such as a registrar's RDAP server, which a
 // registry's record names. Like web fetches, it connects only to public addresses, checked as it connects, so
 // redirects are covered too, and it ignores proxy settings, which would hide the real destination.

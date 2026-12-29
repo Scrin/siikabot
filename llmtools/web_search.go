@@ -1,17 +1,22 @@
 package llmtools
 
 import (
+	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/llm"
-	"github.com/Scrin/siikabot/tracing"
 	"github.com/Scrin/siikabot/webfetch"
 	"github.com/rs/zerolog/log"
 )
@@ -21,8 +26,9 @@ var WebSearchToolDefinition = llm.ToolDefinition{
 	Type: "function",
 	Function: llm.FunctionSchema{
 		Name: "web_search",
-		Description: "Search the web for information using Google. Use this tool to find up-to-date information about topics, definitions, or facts that you might not know about, " +
-			"and to find the URL of a page instead of guessing it. Snippets are short and can be out of date: when the details matter, read the page with get_web_content.",
+		Description: "Search the web. Use this tool to find up-to-date information about topics, definitions, or facts that you might not know about, " +
+			"and to find the URL of a page instead of guessing it. site:example.org and \"quoted phrases\" work. Results unrelated to the query mean nothing was found. " +
+			"Snippets are short and can be out of date: when the details matter, read the page with get_web_content.",
 		Parameters: json.RawMessage(`{
 				"type": "object",
 				"properties": {
@@ -37,14 +43,40 @@ var WebSearchToolDefinition = llm.ToolDefinition{
 	Handler: handleWebSearchToolCall,
 }
 
+const (
+	// maxSearchResults is how many results a search lists
+	maxSearchResults = 10
+	// maxSearchBytes is the most a search's results take, which keeps them under the 4 KB later turns replay
+	maxSearchBytes = 4000
+	// maxSearchTitleBytes, maxSnippetBytes and maxShownQueryBytes are where a result's title, its snippet and the
+	// query above the results are cut
+	maxSearchTitleBytes = 150
+	maxSnippetBytes     = 300
+	maxShownQueryBytes  = 200
+)
+
+// searxngResponse is what SearXNG answers a search with
+type searxngResponse struct {
+	Results []searxngResult `json:"results"`
+	// Unresponsive holds the engines that failed, each as its name and the reason. An engine that answered with no
+	// results isn't named anywhere.
+	Unresponsive [][]string `json:"unresponsive_engines"`
+}
+
+type searxngResult struct {
+	URL     string   `json:"url"`
+	Title   string   `json:"title"`
+	Content string   `json:"content"`
+	Engines []string `json:"engines"`
+	Score   float64  `json:"score"`
+}
+
 // handleWebSearchToolCall handles web search tool calls
 func handleWebSearchToolCall(ctx context.Context, arguments string) (string, error) {
-	// Parse the arguments
 	var args struct {
 		Query string `json:"query"`
 	}
 
-	// Log the raw arguments for debugging
 	log.Debug().Ctx(ctx).Str("arguments", arguments).Msg("Received web search tool call")
 
 	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
@@ -52,216 +84,172 @@ func handleWebSearchToolCall(ctx context.Context, arguments string) (string, err
 		return "", fmt.Errorf("failed to parse arguments: %w", err)
 	}
 
-	if args.Query == "" {
-		return "", fmt.Errorf("search query is required")
+	query := cleanSearchQuery(args.Query)
+	if query == "" {
+		return "The query has no words to search for.", nil
 	}
 
-	// Sanitize and prepare the query
-	query := strings.TrimSpace(args.Query)
-
-	// Get search results from Google
-	searchResults, err := performGoogleSearch(ctx, query)
+	found, err := searchSearXNG(ctx, query)
 	if err != nil {
 		return "", err
 	}
-
-	return formatSearchResults(searchResults, query), nil
-}
-
-// GoogleSearchResponse represents the JSON response from the Google Custom Search API
-type GoogleSearchResponse struct {
-	Kind string `json:"kind"`
-	URL  struct {
-		Type     string `json:"type"`
-		Template string `json:"template"`
-	} `json:"url"`
-	Queries struct {
-		Request  []GoogleSearchRequest `json:"request"`
-		NextPage []GoogleSearchRequest `json:"nextPage,omitempty"`
-	} `json:"queries"`
-	Context struct {
-		Title string `json:"title"`
-	} `json:"context"`
-	SearchInformation struct {
-		SearchTime            float64 `json:"searchTime"`
-		FormattedSearchTime   string  `json:"formattedSearchTime"`
-		TotalResults          string  `json:"totalResults"`
-		FormattedTotalResults string  `json:"formattedTotalResults"`
-	} `json:"searchInformation"`
-	Items []GoogleSearchItem `json:"items"`
-}
-
-// GoogleSearchRequest represents a request in the Google Custom Search API response
-type GoogleSearchRequest struct {
-	Title          string `json:"title"`
-	TotalResults   string `json:"totalResults"`
-	SearchTerms    string `json:"searchTerms"`
-	Count          int    `json:"count"`
-	StartIndex     int    `json:"startIndex"`
-	InputEncoding  string `json:"inputEncoding"`
-	OutputEncoding string `json:"outputEncoding"`
-	Safe           string `json:"safe"`
-	Cx             string `json:"cx"`
-}
-
-// GoogleSearchItem represents an item in the Google Custom Search API response
-type GoogleSearchItem struct {
-	Kind             string `json:"kind"`
-	Title            string `json:"title"`
-	HTMLTitle        string `json:"htmlTitle"`
-	Link             string `json:"link"`
-	DisplayLink      string `json:"displayLink"`
-	Snippet          string `json:"snippet"`
-	HTMLSnippet      string `json:"htmlSnippet"`
-	CacheID          string `json:"cacheId,omitempty"`
-	FormattedURL     string `json:"formattedUrl"`
-	HTMLFormattedURL string `json:"htmlFormattedUrl"`
-	Pagemap          struct {
-		CseThumbnail []struct {
-			Src    string `json:"src"`
-			Width  string `json:"width"`
-			Height string `json:"height"`
-		} `json:"cse_thumbnail,omitempty"`
-		Metatags []map[string]string `json:"metatags"`
-		CseImage []struct {
-			Src string `json:"src"`
-		} `json:"cse_image,omitempty"`
-	} `json:"pagemap,omitempty"`
-}
-
-// performGoogleSearch fetches search results from the Google Custom Search API
-func performGoogleSearch(ctx context.Context, query string) (*GoogleSearchResponse, error) {
-	// Construct the URL for the Google Custom Search API
-	baseURL := "https://www.googleapis.com/customsearch/v1"
-
-	// Create URL with query parameters
-	params := url.Values{}
-	params.Add("q", query)
-	params.Add("key", config.GoogleAPIKey)
-	params.Add("cx", config.GoogleSearchEngineID)
-	params.Add("num", "10") // Number of results to return (max 10)
-
-	requestURL := fmt.Sprintf("%s?%s", baseURL, params.Encode())
-
-	log.Debug().Ctx(ctx).Str("url", tracing.RedactURL(requestURL)).Str("query", query).Msg("Fetching web search results")
-
-	// Create HTTP request
-	req, err := http.NewRequestWithContext(ctx, "GET", requestURL, nil)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", tracing.RedactURL(requestURL)).Msg("Failed to create web search API request")
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Set a user agent
-	req.Header.Set("User-Agent", "SiikabotWebSearch/1.0")
-
-	// Execute the request
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		// The error names the request's URL, and the API key is in its query
-		err = tracing.RedactError(err)
-		log.Error().Ctx(ctx).Err(err).Str("url", tracing.RedactURL(requestURL)).Msg("Failed to fetch web search results")
-		return nil, fmt.Errorf("failed to fetch web search results: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
-		log.Error().Ctx(ctx).Int("status_code", resp.StatusCode).Str("url", tracing.RedactURL(requestURL)).Msg("Web search API returned non-OK status")
-
-		// Try to read the error response body for more details
-		errorBody, _ := io.ReadAll(resp.Body)
-		if len(errorBody) > 0 {
-			log.Error().Ctx(ctx).Str("error_body", string(errorBody)).Msg("Web search API error details")
+	results, hidden := usableSearchResults(found.Results)
+	failed := failedEngines(found.Unresponsive)
+	if len(results) == 0 {
+		// Which engines answered with nothing isn't known, so a search without results counts as failed as soon as
+		// one engine failed: the model would otherwise tell people that something doesn't exist
+		for _, engine := range hidden {
+			failed = append(failed, engine+" (no usable addresses)")
 		}
-
-		return nil, fmt.Errorf("API returned status code %d", resp.StatusCode)
-	}
-
-	// Read the response body
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("url", tracing.RedactURL(requestURL)).Msg("Failed to read web search API response")
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// Log a sample of the response for debugging
-	if len(body) > 500 {
-		log.Debug().Ctx(ctx).Str("response_sample", string(body[:500])+"...").Msg("Received web search API response (sample)")
-	} else {
-		log.Debug().Ctx(ctx).Str("response", string(body)).Msg("Received web search API response")
-	}
-
-	// Parse the JSON response
-	var searchResults GoogleSearchResponse
-	if err := json.Unmarshal(body, &searchResults); err != nil {
-		// Log the error and response for debugging
-		log.Error().Ctx(ctx).Err(err).Str("response", string(body)).Msg("Failed to parse web search API response")
-
-		// Try to create a minimal response with the raw data
-		return &GoogleSearchResponse{
-			SearchInformation: struct {
-				SearchTime            float64 `json:"searchTime"`
-				FormattedSearchTime   string  `json:"formattedSearchTime"`
-				TotalResults          string  `json:"totalResults"`
-				FormattedTotalResults string  `json:"formattedTotalResults"`
-			}{
-				TotalResults: "0",
-			},
-			Items: []GoogleSearchItem{},
-		}, fmt.Errorf("failed to parse search results: %w", err)
-	}
-
-	// Check if we got any meaningful results
-	if len(searchResults.Items) == 0 {
+		if len(failed) > 0 {
+			log.Error().Ctx(ctx).Str("query", query).Strs("failed_engines", failed).Msg("Web search found nothing, with engines failing")
+			return "", &searchError{problem: "web search isn't working right now: " + strings.Join(failed, ", ") +
+				" failed, and no other engine found anything."}
+		}
 		log.Info().Ctx(ctx).Str("query", query).Msg("No results found for web search query")
+		return "No results. Try other or fewer words.", nil
 	}
-
-	return &searchResults, nil
+	if len(failed) > 0 {
+		// The model isn't told: SearXNG has engines that often fail, and the others' results are what matters
+		log.Info().Ctx(ctx).Str("query", query).Strs("failed_engines", failed).Int("result_count", len(results)).
+			Msg("Some engines failed in a web search")
+	}
+	return formatSearchResults(query, results), nil
 }
 
-// formatSearchResults formats the search results into a readable string
-func formatSearchResults(data *GoogleSearchResponse, query string) string {
-	var result strings.Builder
-
-	result.WriteString(fmt.Sprintf("## Web Search Results for: %s\n\n", query))
-	result.WriteString(webfetch.UntrustedLabel + "\n\n")
-
-	// Add search information
-	if data.SearchInformation.TotalResults != "0" {
-		result.WriteString(fmt.Sprintf("Found about %s results (%s seconds)\n\n",
-			data.SearchInformation.FormattedTotalResults,
-			data.SearchInformation.FormattedSearchTime))
+// cleanSearchQuery takes the commands of SearXNG's own query syntax out of a query, which it otherwise finds in any
+// word: "!!w" sends the search to Wikipedia's site, ":de" makes it German and "<3" sets a timeout. The first
+// characters of such a word come off, which search engines ignore anyway. A word such as "!=" is no command and stays.
+func cleanSearchQuery(query string) string {
+	// SearXNG splits words at control characters too
+	words := strings.FieldsFunc(query, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
+	for i, word := range words {
+		bare := strings.TrimLeft(word, "!:<")
+		if first, _ := utf8.DecodeRuneInString(bare); unicode.IsLetter(first) || unicode.IsDigit(first) {
+			words[i] = bare
+		}
 	}
+	return strings.Join(words, " ")
+}
 
-	// If no results were found
-	if len(data.Items) == 0 {
-		result.WriteString("No results found for this query. Try refining your search terms.\n")
-		return result.String()
+// searchSearXNG searches with the bot's SearXNG. Every error is a *searchError.
+func searchSearXNG(ctx context.Context, query string) (*searxngResponse, error) {
+	log.Debug().Ctx(ctx).Str("query", query).Msg("Fetching web search results")
+
+	login := base64.StdEncoding.EncodeToString([]byte(config.SearXNGUser + ":" + config.SearXNGPassword))
+	var found searxngResponse
+	err := getJSON(ctx, config.SearXNGURL+"/search?"+url.Values{"q": {query}, "format": {"json"}}.Encode(),
+		fetchOptions{Header: http.Header{"Authorization": {"Basic " + login}}, Client: searxngClient}, &found)
+	if err != nil {
+		log.Error().Ctx(ctx).Err(err).Str("query", query).Msg("Web search failed")
+		return nil, newSearchError(err)
 	}
+	return &found, nil
+}
 
-	// Add search results
-	for i, item := range data.Items {
-		// Limit to 10 results
-		if i >= 10 {
+// searchError is a search that failed. Its text is for the model, so it says what went wrong and what to do about it,
+// without SearXNG's address, which the errors it's made from name.
+type searchError struct {
+	problem string
+	// retry says that searching again may help
+	retry bool
+	cause error
+}
+
+func (e *searchError) Error() string {
+	advice := " Searching again right away is unlikely to help. Work around it with "
+	if e.retry {
+		advice = " One more try may help. If it doesn't, work around it with "
+	}
+	return e.problem + advice + "another tool or a page whose URL you already have, or tell the person that web search isn't working."
+}
+
+func (e *searchError) Unwrap() error { return e.cause }
+
+// newSearchError explains why SearXNG couldn't be asked, or didn't answer as it should
+func newSearchError(err error) *searchError {
+	var network net.Error
+	var syntax *json.SyntaxError
+	var mistyped *json.UnmarshalTypeError
+	var tooLarge *tooLargeError
+	status := statusCode(err)
+	switch {
+	case status == http.StatusUnauthorized:
+		return &searchError{problem: "the search service refused the bot's login.", cause: err}
+	case status >= 300 && status <= 399:
+		return &searchError{problem: "the search service answered with a redirect.", cause: err}
+	case status != 0:
+		return &searchError{problem: fmt.Sprintf("the search service answered with HTTP %d.", status), cause: err}
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return &searchError{problem: "the search service took too long to answer.", retry: true, cause: err}
+	case errors.As(err, &syntax), errors.As(err, &mistyped), errors.As(err, &tooLarge):
+		return &searchError{problem: "the search service answered with something that can't be read.", cause: err}
+	default:
+		return &searchError{problem: "the search service can't be reached.", cause: err}
+	}
+}
+
+// failedEngines lists the engines that failed, each with the reason
+func failedEngines(unresponsive [][]string) []string {
+	failed := make([]string, 0, len(unresponsive))
+	for _, engine := range unresponsive {
+		switch len(engine) {
+		case 0:
+		case 1:
+			failed = append(failed, engine[0])
+		default:
+			failed = append(failed, fmt.Sprintf("%s (%s)", engine[0], engine[1]))
+		}
+	}
+	return failed
+}
+
+// usableSearchResults returns the results that lead somewhere, the best first, and the engines that gave the ones
+// that don't. SearXNG's own order isn't always by score. Some search engines hide a result's address behind a
+// redirect of their own, which reaches the bot as a URL without a host.
+func usableSearchResults(results []searxngResult) (usable []searxngResult, hidden []string) {
+	for _, result := range results {
+		u, err := url.Parse(result.URL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !strings.Contains(u.Hostname(), ".") {
+			for _, engine := range result.Engines {
+				if !slices.Contains(hidden, engine) {
+					hidden = append(hidden, engine)
+				}
+			}
+			continue
+		}
+		usable = append(usable, result)
+	}
+	slices.SortStableFunc(usable, func(a, b searxngResult) int { return cmp.Compare(b.Score, a.Score) })
+	return usable, hidden
+}
+
+// formatSearchResults lists the best results that fit, under the untrusted label
+func formatSearchResults(query string, results []searxngResult) string {
+	var out strings.Builder
+	out.WriteString("Web search results for: " + searchText(query, maxShownQueryBytes) + "\n" + webfetch.UntrustedLabel + "\n")
+	listed := 0
+	for _, result := range results {
+		entry := fmt.Sprintf("\n%d. %s\n%s\n", listed+1, searchText(result.Title, maxSearchTitleBytes), result.URL)
+		if snippet := searchText(result.Content, maxSnippetBytes); snippet != "" {
+			entry += snippet + "\n"
+		}
+		if out.Len()+len(entry) > maxSearchBytes {
+			continue
+		}
+		out.WriteString(entry)
+		if listed++; listed == maxSearchResults {
 			break
 		}
-
-		// Clean up the snippet (remove HTML tags)
-		snippet := strings.ReplaceAll(item.Snippet, "<b>", "**")
-		snippet = strings.ReplaceAll(snippet, "</b>", "**")
-		snippet = strings.ReplaceAll(snippet, "<br>", "\n")
-		snippet = strings.ReplaceAll(snippet, "&nbsp;", " ")
-		snippet = strings.ReplaceAll(snippet, "&quot;", "\"")
-		snippet = strings.ReplaceAll(snippet, "&amp;", "&")
-		snippet = strings.ReplaceAll(snippet, "&lt;", "<")
-		snippet = strings.ReplaceAll(snippet, "&gt;", ">")
-
-		result.WriteString(fmt.Sprintf("### [%s](%s)\n", item.Title, item.Link))
-		result.WriteString(fmt.Sprintf("*%s*\n\n", item.DisplayLink))
-		result.WriteString(fmt.Sprintf("%s\n\n", snippet))
 	}
+	return out.String()
+}
 
-	result.WriteString("\n*Data provided by Google Custom Search*\n")
-
-	return result.String()
+// searchText puts text on one line, so it can't pass for another result, and cuts it to maxBytes
+func searchText(text string, maxBytes int) string {
+	cut, shortened := cutText(strings.Join(strings.Fields(text), " "), maxBytes)
+	if shortened {
+		cut += "…"
+	}
+	return cut
 }

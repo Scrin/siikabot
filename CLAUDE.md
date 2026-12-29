@@ -622,6 +622,10 @@ All configuration is via environment variables (no config files). See `config/co
 
 `SIIKABOT_GITHUB_TOKEN` is the token the `github` tool reads public GitHub with: a fine-grained personal access token with "Public repositories" access and no permissions. It raises GitHub's rate limit from 60 requests an hour to 5000, and lets the tool search code.
 
+`SIIKABOT_SEARXNG_URL` is the address of the SearXNG the `web_search` tool (`llmtools/web_search.go`) searches the web with, and `SIIKABOT_SEARXNG_USER` and `SIIKABOT_SEARXNG_PASSWORD` are its login, sent as basic auth. SearXNG has to allow JSON output (`search.formats`), and which search engines it asks is its own configuration:
+- **Engines that fail:** the model isn't told about them as long as any engine gave results. A search without results fails as soon as one engine did, since SearXNG doesn't say which engines answered with nothing. Every failure tells the model what went wrong, without SearXNG's address.
+- **Its query syntax:** SearXNG finds commands in a query, such as `!!w`, which redirects the search to Wikipedia's site. The tool takes them out, and its client never follows a redirect, so a query can't be sent to another site.
+
 `SIIKABOT_SHODAN_API_KEY` is the key of the Shodan account the `shodan` tool (`llmtools/shodan.go`) looks hosts up and counts them with. The tool only queries, to answer what someone in a room asks:
 - **Never the account's own:** it never reads or changes the account's monitoring, alerts, notifiers or scans, and nothing about the account reaches a room. Its client enforces this: it refuses every request but a GET of a host's record, a count, the list of facets, a Trends search or the credits left (`shodanAllows`), before anything is sent.
 - **The key stays with Shodan:** Shodan takes it only in the URL, so the client adds it beneath the tracing layer. No trace, log line, error or result holds it, which `TestShodanKeyStaysWithShodan` checks in the unit and end-to-end tests.

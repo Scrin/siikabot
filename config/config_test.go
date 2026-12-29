@@ -20,8 +20,9 @@ var requiredVars = []string{
 	"SIIKABOT_POSTGRES_CONNECTION_STRING",
 	"SIIKABOT_PICKLE_KEY",
 	"SIIKABOT_TIMEZONE",
-	"SIIKABOT_GOOGLE_API_KEY",
-	"SIIKABOT_GOOGLE_SEARCH_ENGINE_ID",
+	"SIIKABOT_SEARXNG_URL",
+	"SIIKABOT_SEARXNG_USER",
+	"SIIKABOT_SEARXNG_PASSWORD",
 	"SIIKABOT_ALERTMANAGER_USER",
 	"SIIKABOT_ALERTMANAGER_PASSWORD",
 	"SIIKABOT_TEMPO_ENDPOINT",
@@ -39,6 +40,7 @@ var urlVars = map[string]string{
 	"SIIKABOT_TEMPO_ENDPOINT": "https://tempo.example.org:443",
 	"SIIKABOT_SOURCE_URL":     "https://git.example.org/siikabot",
 	"SIIKABOT_FRONTEND_URL":   "https://siikabot.example.org/",
+	"SIIKABOT_SEARXNG_URL":    "https://searxng.example.org/",
 }
 
 // setAllRequired populates every required variable with a placeholder, restored by t.Setenv
@@ -103,10 +105,10 @@ func TestTempoEndpointAcceptsValidURLs(t *testing.T) {
 	}
 }
 
-// TestSourceAndFrontendMustBeURLs guards the shape of the source and frontend addresses. The chat
-// model gives them out as links, and reads the bot's source code from the repository, so a value
-// that is not a URL fails at boot rather than in a conversation.
-func TestSourceAndFrontendMustBeURLs(t *testing.T) {
+// TestAddressesMustBeURLs guards the shape of the source, frontend and SearXNG addresses. The chat
+// model gives the first two out as links, reads the bot's source code from the repository, and searches
+// the web with SearXNG, so a value that is not a URL fails at boot rather than in a conversation.
+func TestAddressesMustBeURLs(t *testing.T) {
 	rejected := map[string]string{
 		"no scheme":    "github.com/owner/siikabot",
 		"wrong scheme": "git@github.com:owner/siikabot.git",
@@ -114,7 +116,7 @@ func TestSourceAndFrontendMustBeURLs(t *testing.T) {
 		"unparseable":  "https://example.org:port",
 	}
 
-	for _, name := range []string{"SIIKABOT_SOURCE_URL", "SIIKABOT_FRONTEND_URL"} {
+	for _, name := range []string{"SIIKABOT_SOURCE_URL", "SIIKABOT_FRONTEND_URL", "SIIKABOT_SEARXNG_URL"} {
 		for kind, value := range rejected {
 			t.Run(name+"/"+kind, func(t *testing.T) {
 				setAllRequired(t)
@@ -140,6 +142,9 @@ func TestLoadConfigSucceedsWhenEverythingIsSet(t *testing.T) {
 	}
 	if SourceURL != urlVars["SIIKABOT_SOURCE_URL"] || FrontendURL != urlVars["SIIKABOT_FRONTEND_URL"] {
 		t.Errorf("the source and frontend URLs were loaded as %q and %q", SourceURL, FrontendURL)
+	}
+	if SearXNGURL != "https://searxng.example.org" {
+		t.Errorf("SearXNG's URL was loaded as %q, want it without its trailing slash", SearXNGURL)
 	}
 }
 

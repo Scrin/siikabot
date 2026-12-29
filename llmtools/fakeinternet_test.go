@@ -53,10 +53,11 @@ func useFakeInternet(t *testing.T, handlers map[string]http.HandlerFunc) *fakeIn
 	}))
 	target, _ := url.Parse(server.URL)
 
-	// The shared client and the guarded one go to the handlers. So does Shodan's, beneath the layer that adds its
-	// key and refuses what the tool doesn't send, which the tests then see at work. Its requests aren't spaced.
+	// The shared client, the guarded one and SearXNG's go to the handlers. So does Shodan's, beneath the layer that
+	// adds its key and refuses what the tool doesn't send, which the tests then see at work. Its requests aren't
+	// spaced.
 	previous, previousGuarded, previousShodan := httpClient.Transport, guardedHTTPClient.Transport, shodanBase
-	previousSlow := slowHTTPClient.Transport
+	previousSlow, previousSearXNG := slowHTTPClient.Transport, searxngClient.Transport
 	previousInterval, previousRetryWait := shodanInterval, shodanRetryWait
 	fake := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		req = req.Clone(req.Context())
@@ -65,11 +66,11 @@ func useFakeInternet(t *testing.T, handlers map[string]http.HandlerFunc) *fakeIn
 		return http.DefaultTransport.RoundTrip(req)
 	})
 	httpClient.Transport, guardedHTTPClient.Transport, shodanBase = fake, fake, fake
-	slowHTTPClient.Transport = fake
+	slowHTTPClient.Transport, searxngClient.Transport = fake, fake
 	shodanInterval, shodanRetryWait = 0, 0
 	t.Cleanup(func() {
 		httpClient.Transport, guardedHTTPClient.Transport, shodanBase = previous, previousGuarded, previousShodan
-		slowHTTPClient.Transport = previousSlow
+		slowHTTPClient.Transport, searxngClient.Transport = previousSlow, previousSearXNG
 		shodanInterval, shodanRetryWait = previousInterval, previousRetryWait
 		server.Close()
 	})

@@ -25,7 +25,7 @@ const redactedValue = "REDACTED"
 // Matched case-insensitively against the parameter name, because instrumentation records whatever
 // the caller wrote and APIs are inconsistent about capitalisation.
 var sensitiveQueryParams = map[string]bool{
-	"key":           true, // Google APIs, including the Custom Search key this bot sends
+	"key":           true, // Google's APIs and Shodan's, among others
 	"api_key":       true,
 	"apikey":        true,
 	"access_token":  true,
