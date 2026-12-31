@@ -167,4 +167,50 @@ func TestMessageStatsTool(t *testing.T) {
 	assertContains(t, callIn(t, inRoom, handleMessageStatsToolCall, `{"kind":"activity","days":7}`), "4")
 }
 
+// People's counts over a period, and the hours, come from the turn's room too
+func TestMessageStatsToolOverAPeriod(t *testing.T) {
+	dbtest.Use(t)
+	ctx := context.Background()
+	inRoom := context.WithValue(turn(toolAlice, toolRoom, false), "room_members",
+		[]RoomMember{{UserID: toolAlice, Name: "Alice"}, {UserID: toolBob, Name: "Bob"}})
+	assertContains(t, callIn(t, inRoom, handleMessageStatsToolCall, `{"kind":"top","order_by":"replies"}`), "Nothing has been counted")
+
+	now := time.Now()
+	for range 3 {
+		_ = db.AddPersonStats(ctx, toolRoom, toolAlice, now, db.StatCounts{Messages: 1, Words: 2, Replies: 1})
+		_ = db.AddRoomHour(ctx, toolRoom, now)
+		_ = db.UpdateRoomDailyStats(ctx, toolRoom, "hello there")
+	}
+	_ = db.AddPersonStats(ctx, toolRoom, toolBob, now.AddDate(0, 0, -40), db.StatCounts{Messages: 5, Replies: 5})
+	for range 9 {
+		_ = db.AddPersonStats(ctx, toolOther, toolAlice, now, db.StatCounts{Messages: 1, Replies: 1})
+		_ = db.AddRoomHour(ctx, toolOther, now)
+	}
+
+	users := callIn(t, inRoom, handleMessageStatsToolCall, `{"kind":"users","days":7}`)
+	assertContains(t, users, "Alice", "3 text messages (100.0% of the room's, #1 of 1)", "3 replies", "Active on 1 day")
+	// Without a period, a ranking counted only by day covers all of its days
+	top := callIn(t, inRoom, handleMessageStatsToolCall, `{"kind":"top","order_by":"replies"}`)
+	assertContains(t, top, "of 8 in all by 2 people", "1. Bob", "2. Alice")
+	if recent := callIn(t, inRoom, handleMessageStatsToolCall, `{"kind":"top","days":7}`); strings.Contains(recent, "Bob") {
+		t.Errorf("the week's top has Bob, who wrote before it:\n%s", recent)
+	}
+	// The hours are told only once enough people wrote for them not to be anyone's
+	if times := callIn(t, inRoom, handleMessageStatsToolCall, `{"kind":"times","days":7}`); strings.Contains(times, "By the hour") {
+		t.Errorf("the hours of Alice alone are told:\n%s", times)
+	}
+	for _, userID := range []string{toolBob, "@carol:example.com"} {
+		_ = db.AddPersonStats(ctx, toolRoom, userID, now, db.StatCounts{Messages: 1})
+	}
+	assertContains(t, callIn(t, inRoom, handleMessageStatsToolCall, `{"kind":"times","days":7}`), "By the hour of the day", ": 3 (100.0%)")
+
+	// Someone's counts since the beginning come with the ones counted since later
+	_ = db.UpdateMessageStats(ctx, toolRoom, toolAlice, "hello there")
+	assertContains(t, callIn(t, inRoom, handleMessageStatsToolCall, `{"kind":"users"}`), "2 words", "First counted", "Also 3 replies")
+	many := callIn(t, inRoom, handleMessageStatsToolCall, `{"kind":"users","user_ids":["@a:x","@b:x","@c:x","@d:x","@e:x","@alice:example.com"]}`)
+	if !strings.Contains(many, "give that as from") || strings.Contains(many, "Also 3 replies") {
+		t.Errorf("six people's stats are:\n%s", many)
+	}
+}
+
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }

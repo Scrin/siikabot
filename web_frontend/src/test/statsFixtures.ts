@@ -1,6 +1,8 @@
 import type {
   ActivityResponse,
+  DetailsResponse,
   MessageActivityResponse,
+  PeriodPerson,
   PersonStats,
   RoomActivity,
   RoomStatsResponse,
@@ -44,11 +46,80 @@ export function personFixture(overrides: Partial<PersonStats> = {}): PersonStats
   }
 }
 
+export function periodPersonFixture(overrides: Partial<PeriodPerson> = {}): PeriodPerson {
+  return {
+    user_id: '@bob:example.com',
+    display_name: 'Bob',
+    in_room: true,
+    rank: 1,
+    messages: 25,
+    words: 90,
+    share: 0.625,
+    active_days: 3,
+    longest_streak: 2,
+    ...overrides,
+  }
+}
+
+/** What was sent over the week of the activity, which was all counted: Alice sent less than Bob */
+export function detailsFixture(overrides: Partial<DetailsResponse> = {}): DetailsResponse {
+  const hours = Array<number>(24).fill(0)
+  hours[7] = 10
+  hours[21] = 30
+  return {
+    first_day: '2026-02-06',
+    from: '2026-10-04',
+    messages: 40,
+    people_count: 2,
+    sent: {
+      conversations: 13,
+      replies: 11,
+      thread_messages: 3,
+      links: 5,
+      questions: 9,
+      emoji: 23,
+      emotes: 7,
+      images: 4,
+      videos: 1,
+      audio: 0,
+      files: 0,
+      stickers: 2,
+      reactions: 17,
+      edits: 6,
+      bot_messages: 12,
+    },
+    bot_reactions: 8,
+    hours,
+    top: [
+      periodPersonFixture(),
+      periodPersonFixture({
+        user_id: '@alice:example.com',
+        display_name: 'Alice',
+        rank: 2,
+        messages: 15,
+        words: 60,
+        share: 0.375,
+        active_days: 1,
+        longest_streak: 1,
+      }),
+    ],
+    me: null,
+    leaders: [
+      { kind: 'questions', user_id: '@alice:example.com', display_name: 'Alice', in_room: true, count: 8, tied: 0 },
+      { kind: 'reactions_received', user_id: '@bob:example.com', display_name: 'Bob', in_room: true, count: 7, tied: 1 },
+      { kind: 'longest_message', user_id: '@bob:example.com', display_name: 'Bob', in_room: true, count: 1204, tied: 0 },
+      { kind: 'bot_messages', user_id: '@alice:example.com', display_name: 'Alice', in_room: true, count: 10, tied: 0 },
+    ],
+    ...overrides,
+  }
+}
+
 /** Bob leads, Carol has left the room, and the viewer, Alice, is further down */
 export function roomStatsFixture(overrides: Partial<RoomStatsResponse> = {}): RoomStatsResponse {
   return {
     room_id: '!room:example.com',
     activity: activityFixture(),
+    details: detailsFixture(),
     people: {
       counted_since: '2026-01-31T12:00:00Z',
       people_count: 14,

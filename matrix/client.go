@@ -143,10 +143,7 @@ func Init(ctx context.Context, handleEvent func(ctx context.Context, evt *event.
 	//
 	// The sync loop is deliberately excluded: it is a single long-poll that runs for the process's
 	// lifetime, so it would produce one span per sync cycle carrying no useful information.
-	client.Client.Transport = otelhttp.NewTransport(client.Client.Transport,
-		otelhttp.WithFilter(func(r *http.Request) bool {
-			return !strings.Contains(r.URL.Path, "/sync")
-		}))
+	client.Client.Transport = otelhttp.NewTransport(client.Client.Transport, otelhttp.WithFilter(isTraced))
 	_, err = client.Login(ctx, &mautrix.ReqLogin{
 		Type: mautrix.AuthTypePassword,
 		Identifier: mautrix.UserIdentifier{
@@ -202,7 +199,7 @@ func Init(ctx context.Context, handleEvent func(ctx context.Context, evt *event.
 			log.Error().Err(err).Str("room_id", evt.RoomID.String()).Str("sender", evt.Sender.String()).Msg("Failed to decrypt message")
 		} else {
 			log.Debug().Str("room_id", evt.RoomID.String()).Str("sender", evt.Sender.String()).Msg("Received encrypted event")
-			if decryptedEvent.Type == event.EventMessage {
+			if decryptedEvent.Type == event.EventMessage || decryptedEvent.Type == event.EventSticker {
 				handleEvent(ctx, decryptedEvent, true)
 			}
 		}
@@ -219,6 +216,14 @@ func Init(ctx context.Context, handleEvent func(ctx context.Context, evt *event.
 	outboundEvents = make(chan outboundEvent, 256)
 	go processOutboundEvents(ctx)
 	return nil
+}
+
+// untracedKey marks a context whose requests to the homeserver aren't traced
+type untracedKey struct{}
+
+// isTraced reports whether a request to the homeserver gets a span of its own
+func isTraced(r *http.Request) bool {
+	return !strings.Contains(r.URL.Path, "/sync") && r.Context().Value(untracedKey{}) == nil
 }
 
 // InitialSync gets the initial sync from the server for catching up with important missed event such as invites.

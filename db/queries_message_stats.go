@@ -100,6 +100,17 @@ func GetMessageStats(ctx context.Context, roomID, userID string) (*MessageStats,
 	return &stats, nil
 }
 
+// GetLastMessageTime returns when the latest text message counted in a room was sent, nil if none has been
+func GetLastMessageTime(ctx context.Context, roomID string) (*time.Time, error) {
+	var last *time.Time
+	err := pool.QueryRow(ctx, "SELECT MAX(last_seen) FROM message_stats WHERE room_id = $1", roomID).Scan(&last)
+	if err != nil {
+		log.Error().Ctx(ctx).Err(err).Str("room_id", roomID).Msg("Failed to get the time of a room's last message")
+		return nil, err
+	}
+	return last, nil
+}
+
 // GetRankedMessageStats returns the message stats of the given people in a room, each ranked by
 // message count among everyone counted there. Someone with nothing counted in the room is left out.
 func GetRankedMessageStats(ctx context.Context, roomID string, userIDs []string) ([]RankedMessageStats, error) {

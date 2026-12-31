@@ -72,6 +72,15 @@ func TestParseStatsRequest(t *testing.T) {
 		{"one day", statsArgs{Kind: "activity", Date: "2026-03-01", Days: 1}, "2026-03-01", "2026-03-01"},
 		{"a week up to a date", statsArgs{Kind: "activity", Date: "2026-03-07", Days: 7}, "2026-03-01", "2026-03-07"},
 		{"too many days", statsArgs{Kind: "activity", Days: 1000}, "2025-10-10", "2026-10-10"},
+		{"from a day", statsArgs{Kind: "activity", From: "2026-01-01"}, "2026-01-01", "2026-10-10"},
+		{"from a day to another", statsArgs{Kind: "times", From: "2026-03-01", Date: "2026-03-31", Days: 5}, "2026-03-01", "2026-03-31"},
+		{"from too long ago", statsArgs{Kind: "activity", From: "2020-01-01"}, "2025-10-10", "2026-10-10"},
+		{"times by default", statsArgs{Kind: "times"}, "2026-09-11", "2026-10-10"},
+		{"people over a week", statsArgs{Kind: "users", UserIDs: []string{"@bob:example.com"}, Days: 7}, "2026-10-04", "2026-10-10"},
+		{"the top of a month", statsArgs{Kind: "top", OrderBy: "replies", From: "2026-09-01", Date: "2026-09-30"}, "2026-09-01", "2026-09-30"},
+		// People's counts cover everything unless a period is asked for
+		{"people since the beginning", statsArgs{Kind: "users", UserIDs: []string{"@bob:example.com"}}, "0001-01-01", "0001-01-01"},
+		{"the top since the beginning", statsArgs{Kind: "top"}, "0001-01-01", "0001-01-01"},
 	}
 	for _, tt := range tests {
 		request, err := parseStatsRequest(tt.args, "", statsToday)
@@ -92,14 +101,17 @@ func TestParseStatsRequestRefusesBadInput(t *testing.T) {
 	}
 
 	for name, args := range map[string]statsArgs{
-		"an unknown kind":      {Kind: "everything"},
-		"a name":               {Kind: "users", UserIDs: []string{"alice"}},
-		"no server":            {Kind: "users", UserIDs: []string{"@alice"}},
-		"an empty user ID":     {Kind: "users", UserIDs: []string{" "}},
-		"too many people":      {Kind: "users", UserIDs: eleven},
-		"an unknown ranking":   {Kind: "top", OrderBy: "characters"},
-		"a date in a mess":     {Kind: "activity", Date: "10.10.2026"},
-		"a date in the future": {Kind: "activity", Date: "2026-10-11"},
+		"an unknown kind":       {Kind: "everything"},
+		"a name":                {Kind: "users", UserIDs: []string{"alice"}},
+		"no server":             {Kind: "users", UserIDs: []string{"@alice"}},
+		"an empty user ID":      {Kind: "users", UserIDs: []string{" "}},
+		"too many people":       {Kind: "users", UserIDs: eleven},
+		"an unknown ranking":    {Kind: "top", OrderBy: "characters"},
+		"a date in a mess":      {Kind: "activity", Date: "10.10.2026"},
+		"a date in the future":  {Kind: "activity", Date: "2026-10-11"},
+		"a start in a mess":     {Kind: "top", From: "January"},
+		"a start after today":   {Kind: "times", From: "2026-10-11"},
+		"a start after the end": {Kind: "users", UserIDs: []string{"@bob:example.com"}, From: "2026-10-05", Date: "2026-10-04"},
 	} {
 		if _, err := parseStatsRequest(args, "@alice:example.com", statsToday); err == nil {
 			t.Errorf("%s was accepted", name)
@@ -126,8 +138,13 @@ func TestMessageStatsToolSchema(t *testing.T) {
 	if !slices.Equal(schema.Properties.Kind.Enum, statsKinds) {
 		t.Errorf("the schema offers the kinds %v, the handler takes %v", schema.Properties.Kind.Enum, statsKinds)
 	}
-	if want := []string{db.RankByMessages, db.RankByWords}; !slices.Equal(schema.Properties.OrderBy.Enum, want) {
+	if want := db.PeriodRankings; !slices.Equal(schema.Properties.OrderBy.Enum, want) {
 		t.Errorf("the schema offers the rankings %v, the handler takes %v", schema.Properties.OrderBy.Enum, want)
+	}
+	for _, rankBy := range db.PeriodRankings {
+		if rankingUnits[rankBy][1] == "" {
+			t.Errorf("nothing says what the ranking by %s counts", rankBy)
+		}
 	}
 }
 
@@ -282,6 +299,24 @@ func TestFormatActivityStartsWhenCountingBegan(t *testing.T) {
 	}
 }
 
+// The reactions the bot's own messages got are the room's, and only told when there are any
+func TestFormatActivityTellsTheBotsReactions(t *testing.T) {
+	first := statsDate("2026-02-06")
+	reacted := statsDay("2026-10-09", 0, 0)
+	reacted.BotReactionCount = 3
+
+	for name, got := range map[string]string{
+		"a day":        formatActivity([]db.RoomDailyStats{reacted}, &first, statsDate("2026-10-09"), statsDate("2026-10-09"), statsToday),
+		"a quiet week": formatActivity([]db.RoomDailyStats{reacted}, &first, statsDate("2026-10-04"), statsToday, statsToday),
+		"a week": formatActivity([]db.RoomDailyStats{statsDay("2026-10-04", 10, 50), reacted}, &first, statsDate("2026-10-04"),
+			statsToday, statsToday),
+	} {
+		if !strings.Contains(got, ". Your own messages got 3 reactions.") {
+			t.Errorf("%s = %q", name, got)
+		}
+	}
+}
+
 func TestFormatActivityForOneDayOrAQuietPeriod(t *testing.T) {
 	first := statsDate("2026-02-06")
 
@@ -301,5 +336,151 @@ func TestFormatActivityForOneDayOrAQuietPeriod(t *testing.T) {
 	}
 	if strings.Contains(got, "busiest") {
 		t.Error("a quiet week names a busiest day")
+	}
+}
+
+// statsWeek is what the people of the room sent in a week
+var statsWeek = []db.PersonPeriodStats{
+	{UserID: "@alice:example.com", ActiveDays: 1, LongestStreak: 1,
+		StatCounts: db.StatCounts{Messages: 10, Words: 50, Replies: 1, Images: 2, ReactionsReceived: 3}},
+	{UserID: "@bob:example.com", ActiveDays: 5, LongestStreak: 3, StatCounts: db.StatCounts{Messages: 30, Words: 90, Replies: 3}},
+	{UserID: "@carol:example.com", StatCounts: db.StatCounts{Reactions: 1}},
+}
+
+func TestFormatUserPeriodStats(t *testing.T) {
+	first := statsDate("2026-02-06")
+	period := newStatsPeriod(&first, statsDate("2026-10-04"), statsToday, statsToday)
+	asked := []string{"@bob:example.com", "@alice:example.com", "@carol:example.com", "@dave:example.com", "@siikabot:example.com"}
+
+	got := formatUserPeriodStats(asked, statsWeek, period, statsMembers)
+	want := "From 2026-10-04 to 2026-10-10 (today, so far), 2 people sent 40 text messages and 140 words in this room.\n" +
+		"- Bob (@bob:example.com): 30 text messages (75.0% of the room's, #1 of 2), 90 words. " +
+		"Active on 5 days, at most 3 in a row. Also 3 replies.\n" +
+		"- Alice Smith (@alice:example.com): 10 text messages (25.0% of the room's, #2 of 2), 50 words. " +
+		"Active on 1 day, at most 1 in a row. Also 1 reply, 2 images, 3 reactions received.\n" +
+		"- @carol:example.com (not in the room): No text messages. Also 1 reaction given.\n" +
+		"- @dave:example.com (not in the room): nothing counted.\n" +
+		"- Siikabot (@siikabot:example.com) (you): your own messages aren't counted."
+	if got != want {
+		t.Errorf("formatUserPeriodStats() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestFormatTopPeriodStats(t *testing.T) {
+	first := statsDate("2026-02-06")
+	period := newStatsPeriod(&first, statsDate("2026-09-01"), statsDate("2026-09-30"), statsToday)
+
+	got := formatTopPeriodStats(statsWeek, period, db.RankByReplies, 10, statsMembers)
+	want := "From 2026-09-01 to 2026-09-30, the ones with the most replies in this room, of 4 in all by 2 people:\n" +
+		"1. Bob (@bob:example.com): 3 (75.0%)\n" +
+		"2. Alice Smith (@alice:example.com): 1 (25.0%)"
+	if got != want {
+		t.Errorf("by replies =\n%s\nwant\n%s", got, want)
+	}
+
+	// Days in a row aren't shares of anything, and the limit holds
+	got = formatTopPeriodStats(statsWeek, period, db.RankByStreak, 1, statsMembers)
+	want = "From 2026-09-01 to 2026-09-30, the ones with the most active days in a row in this room:\n1. Bob (@bob:example.com): 3"
+	if got != want {
+		t.Errorf("by streak =\n%s\nwant\n%s", got, want)
+	}
+
+	wordy := []db.PersonPeriodStats{{UserID: "@bob:example.com", StatCounts: db.TextCounts("moi")}}
+	got = formatTopPeriodStats(wordy, period, db.RankByLongestMessage, 10, statsMembers)
+	want = "From 2026-09-01 to 2026-09-30, the ones with the most characters in one message in this room:\n1. Bob (@bob:example.com): 3"
+	if got != want {
+		t.Errorf("by longest message =\n%s\nwant\n%s", got, want)
+	}
+
+	got = formatTopPeriodStats(statsWeek, period, db.RankByStickers, 10, statsMembers)
+	if want := "From 2026-09-01 to 2026-09-30, nobody in this room had any stickers."; got != want {
+		t.Errorf("by something nobody sent = %q", got)
+	}
+}
+
+// What people send has been counted by day only since later than their totals, and a period that begins
+// before that says so
+func TestStatsPeriodStartsWhenCountingByDayBegan(t *testing.T) {
+	first := statsDate("2026-10-08")
+
+	got := formatTopPeriodStats(statsWeek, newStatsPeriod(&first, statsDate("2026-01-01"), statsToday, statsToday), db.RankByMessages, 1, statsMembers)
+	assertContains(t, got, "What people send has been counted by day in this room only since 2026-10-08, so the period starts then.\n"+
+		"From 2026-10-08 to 2026-10-10 (today, so far), the ones with the most text messages")
+
+	// Without a period it starts then as well, which needs no excuse
+	got = formatTopPeriodStats(statsWeek, newStatsPeriod(&first, time.Time{}, statsToday, statsToday), db.RankByReplies, 1, statsMembers)
+	if !strings.HasPrefix(got, "From 2026-10-08 to 2026-10-10 (today, so far), ") {
+		t.Errorf("without a period = %q", got)
+	}
+
+	before := newStatsPeriod(&first, statsDate("2026-09-01"), statsDate("2026-09-30"), statsToday)
+	assertContains(t, formatUserPeriodStats([]string{"@bob:example.com"}, nil, before, statsMembers), "only since 2026-10-08")
+	never := newStatsPeriod(nil, statsDate("2026-09-01"), statsToday, statsToday)
+	assertContains(t, formatTopPeriodStats(nil, never, db.RankByMessages, 10, statsMembers), "Nothing has been counted by day")
+}
+
+func TestFormatTimes(t *testing.T) {
+	first, firstHours := statsDate("2026-02-06"), statsDate("2026-10-06")
+	// Two Sundays and a Saturday
+	days := []db.RoomDailyStats{statsDay("2026-09-27", 10, 50), statsDay("2026-10-04", 20, 50), statsDay("2026-10-10", 10, 8)}
+	hours := make([]int, 24)
+	hours[7], hours[23] = 3, 9
+
+	got := formatTimes(days, hours, &first, &firstHours, statsDate("2026-09-27"), statsToday, time.UTC)
+	want := "Text messages in this room by weekday, from 2026-09-27 to 2026-10-10: 40 messages in all.\n" +
+		"- Mon: 0 (0.0%), 0.0 a day\n- Tue: 0 (0.0%), 0.0 a day\n- Wed: 0 (0.0%), 0.0 a day\n- Thu: 0 (0.0%), 0.0 a day\n" +
+		"- Fri: 0 (0.0%), 0.0 a day\n- Sat: 10 (25.0%), 5.0 a day\n- Sun: 30 (75.0%), 15.0 a day\n" +
+		"By the hour of the day (UTC), from 2026-10-06 to 2026-10-10: 12 messages in all.\n" +
+		"- 07-08: 3 (25.0%)\n- 23-00: 9 (75.0%)"
+	if got != want {
+		t.Errorf("formatTimes() =\n%s\nwant\n%s", got, want)
+	}
+
+	if got := formatTimes(days, nil, &first, nil, statsDate("2026-09-27"), statsToday, time.UTC); !strings.HasSuffix(got, "Nothing was counted by the hour in this period.") {
+		t.Errorf("before the hours were counted = %q", got)
+	}
+	if got := formatTimes(days, nil, &first, &firstHours, statsDate("2026-09-27"), statsToday, time.UTC); !strings.Contains(got, "- Sun: 30") ||
+		!strings.Contains(got, "at least 3 people wrote") {
+		t.Errorf("with too few people = %q", got)
+	}
+	if got := formatTimes(nil, nil, nil, nil, statsDate("2026-09-27"), statsToday, time.UTC); got != noStatsYet {
+		t.Errorf("with nothing counted = %q", got)
+	}
+}
+
+// Later turns replay a result whole only when it's under 4 KB, so the longest answers stay under it
+func TestPeriodStatsFitInAReplayedResult(t *testing.T) {
+	first := statsDate("2026-02-06")
+	period := newStatsPeriod(&first, statsDate("2026-01-01"), statsToday, statsToday)
+	var everyone []db.PersonPeriodStats
+	var members []RoomMember
+	var asked []string
+	for i := range statsMaxTop {
+		userID := fmt.Sprintf("@someone-%02d:matrix.example.com", i)
+		members = append(members, RoomMember{UserID: userID, Name: fmt.Sprintf("Someone Lastname %d", i)})
+		everyone = append(everyone, db.PersonPeriodStats{UserID: userID, ActiveDays: 200, LongestStreak: 100,
+			StatCounts: db.StatCounts{Messages: 9000, Words: 90000, Replies: 900, ThreadMessages: 900, Links: 900, Questions: 900,
+				Images: 900, Videos: 90, Audio: 90, Files: 90, Stickers: 900, Reactions: 900, ReactionsReceived: 900, Edits: 900,
+				Emoji: 900, Emotes: 900, BotMessages: 900, LongestMessage: 9000,
+				ConversationStarts: 900, RepliesReceived: 900}})
+		if i < statsMaxUsers {
+			asked = append(asked, userID)
+		}
+	}
+	people := newStatsPeople(members)
+	var totals []db.RankedMessageStats
+	for _, userID := range asked[:statsMaxDetailedUsers] {
+		totals = append(totals, db.RankedMessageStats{Rank: 10, MessageStats: db.MessageStats{UserID: userID, MessageCount: 90000,
+			WordCount: 900000, CharacterCount: 9000000}})
+	}
+	for name, result := range map[string]string{
+		"users since the beginning": formatUserStats(asked[:statsMaxDetailedUsers], totals, statsTotals, people, time.UTC) +
+			strings.Repeat(" ", 60) + formatUserPeriodStats(asked[:statsMaxDetailedUsers], everyone, period, people),
+		"users": formatUserPeriodStats(asked, everyone, period, people),
+		"top":   formatTopPeriodStats(everyone, period, db.RankByQuestions, statsMaxTop, people),
+	} {
+		if len(result) > 4096 {
+			t.Errorf("%s takes %d bytes", name, len(result))
+		}
 	}
 }

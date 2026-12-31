@@ -16,6 +16,8 @@ type RoomDailyStats struct {
 	MessageCount   int       `db:"message_count"`
 	WordCount      int       `db:"word_count"`
 	CharacterCount int       `db:"character_count"`
+	// BotReactionCount is the reactions to the bot's own messages
+	BotReactionCount int `db:"bot_reaction_count"`
 }
 
 // statLocation is the bot's time zone, whose days the messages are counted by
@@ -77,11 +79,26 @@ func UpdateRoomDailyStats(ctx context.Context, roomID, messageText string) error
 	return nil
 }
 
+// AddBotReaction counts a reaction to one of the bot's own messages in a room, on the day of the given time
+func AddBotReaction(ctx context.Context, roomID string, at time.Time) error {
+	day := StatDate(at)
+	_, err := pool.Exec(ctx, `
+		INSERT INTO room_daily_stats AS s (room_id, stat_date, bot_reaction_count)
+		VALUES ($1, $2, 1)
+		ON CONFLICT (room_id, stat_date) DO UPDATE SET bot_reaction_count = s.bot_reaction_count + 1
+	`, roomID, day)
+	if err != nil {
+		log.Error().Ctx(ctx).Err(err).Str("room_id", roomID).Time("stat_date", day).Msg("Failed to count a reaction to the bot")
+		return err
+	}
+	return nil
+}
+
 // GetRoomDailyStats returns a room's counts for the days from one date to another, both included,
 // in date order. A day on which nothing was counted has no row.
 func GetRoomDailyStats(ctx context.Context, roomID string, from, to time.Time) ([]RoomDailyStats, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT room_id, stat_date, message_count, word_count, character_count
+		SELECT room_id, stat_date, message_count, word_count, character_count, bot_reaction_count
 		FROM room_daily_stats
 		WHERE room_id = $1 AND stat_date BETWEEN $2 AND $3
 		ORDER BY stat_date
@@ -114,7 +131,7 @@ func GetFirstRoomStatDate(ctx context.Context, roomID string) (*time.Time, error
 // included, in date order. A room has no row for a day on which nothing was counted in it.
 func GetAllRoomsDailyStats(ctx context.Context, from, to time.Time) ([]RoomDailyStats, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT room_id, stat_date, message_count, word_count, character_count
+		SELECT room_id, stat_date, message_count, word_count, character_count, bot_reaction_count
 		FROM room_daily_stats
 		WHERE stat_date BETWEEN $1 AND $2
 		ORDER BY stat_date, room_id

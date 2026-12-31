@@ -314,12 +314,19 @@ func TestAPIContract(t *testing.T) {
 	// The counts are written as the messages are handled, and the usage at the end of each turn
 	eventually(t, "the room's messages to be counted", func() bool {
 		var stats struct {
+			Details struct {
+				Leaders     []any `json:"leaders"`
+				PeopleCount int   `json:"people_count"`
+				Hours       []int `json:"hours"`
+			} `json:"details"`
 			People struct {
 				Messages int `json:"messages"`
 			} `json:"people"`
 		}
 		_ = json.Unmarshal(call(alice, http.MethodGet, "/api/rooms/"+room+"/stats", nil, http.StatusOK), &stats)
-		return stats.People.Messages >= 3
+		// Alice leads the replies, the questions, the links, the reactions given and the messages to the bot, Bob
+		// the replies and reactions received, and someone has the longest message
+		return stats.People.Messages >= 3 && len(stats.Details.Leaders) >= 8 && stats.Details.PeopleCount >= 3 && stats.Details.Hours != nil
 	})
 	eventually(t, "the failed turn's usage", func() bool {
 		var usage struct {

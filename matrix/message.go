@@ -60,6 +60,20 @@ func FetchMessage(ctx context.Context, roomID, eventID string) (*Message, error)
 	return messageFromEvent(roomID, decrypted(ctx, roomID, evt)), nil
 }
 
+// EventSender returns who sent an event, and nothing else about it. Unlike in FetchMessage, an event
+// that can't be read is expected: it may be from before the bot joined.
+//
+// It's asked for the message someone reacted or replied to, and the stats don't keep whose it was. So neither the
+// request's trace, whose URL has the event's ID, nor the log says which event it was.
+func EventSender(ctx context.Context, roomID, eventID string) (string, error) {
+	evt, err := client.GetEvent(context.WithValue(ctx, untracedKey{}, true), id.RoomID(roomID), id.EventID(eventID))
+	if err != nil {
+		log.Debug().Ctx(ctx).Str("room_id", roomID).Msg("Failed to look up who sent an event")
+		return "", fmt.Errorf("failed to look up who sent an event: %w", err)
+	}
+	return evt.Sender.String(), nil
+}
+
 // FetchCurrentMessage fetches a message as it now reads: as its sender's latest edit that stands, or
 // as sent. Homeservers no longer apply edits to the events they return, so the edits are asked for
 // separately. Who sent the message, when, and where it sits stay as sent.

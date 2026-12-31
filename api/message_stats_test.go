@@ -2,8 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -199,5 +201,82 @@ func TestStatsDays(t *testing.T) {
 		if !ok && recorder.Code != http.StatusBadRequest {
 			t.Errorf("statsDays(%q) responded %d, want 400", tt.query, recorder.Code)
 		}
+	}
+}
+
+func TestDetailsResponse(t *testing.T) {
+	first := statsDate("2026-10-08")
+	bobName := "Bob"
+	members := []db.RoomMember{{UserID: "@alice:x"}, {UserID: "@bob:x", DisplayName: &bobName}}
+	everyone := []db.PersonPeriodStats{
+		{UserID: "@alice:x", ActiveDays: 1, LongestStreak: 1, StatCounts: db.StatCounts{Messages: 10, Words: 20, Replies: 4, Images: 1}},
+		{UserID: "@bob:x", ActiveDays: 3, LongestStreak: 2, StatCounts: db.StatCounts{Messages: 30, Words: 90, Replies: 4, Files: 2}},
+		{UserID: "@gone:x", StatCounts: db.StatCounts{Reactions: 5}},
+	}
+
+	hours := make([]int, 24)
+	hours[8] = 40
+	reacted := dailyRow("!room:x", "2026-10-09", 40, 110)
+	reacted.BotReactionCount = 6
+	response := detailsResponse(everyone, []db.RoomDailyStats{reacted, reacted}, hours, &first, first, "@alice:x", members)
+
+	if response.From != "2026-10-08" || response.FirstDay == nil || response.Messages != 40 || response.PeopleCount != 2 {
+		t.Errorf("the details are %+v", response)
+	}
+	if want := (SentCounts{Replies: 8, Images: 1, Files: 2, Reactions: 5}); response.Sent != want {
+		t.Errorf("what was sent is %+v, want %+v", response.Sent, want)
+	}
+	if response.BotReactions != 12 {
+		t.Errorf("the bot got %d reactions", response.BotReactions)
+	}
+	if len(response.Hours) != 24 || response.Hours[8] != 40 {
+		t.Errorf("the hours are %v", response.Hours)
+	}
+	// Someone who only reacted has no place by messages
+	bob := PeriodPerson{UserID: "@bob:x", DisplayName: "Bob", InRoom: true, Rank: 1, Messages: 30, Words: 90, Share: 0.75, ActiveDays: 3, LongestStreak: 2}
+	alice := PeriodPerson{UserID: "@alice:x", InRoom: true, Rank: 2, Messages: 10, Words: 20, Share: 0.25, ActiveDays: 1, LongestStreak: 1}
+	if !slices.Equal(response.Top, []PeriodPerson{bob, alice}) {
+		t.Errorf("the top is %+v", response.Top)
+	}
+	if response.Me == nil || *response.Me != alice {
+		t.Errorf("the viewer's own place is %+v", response.Me)
+	}
+	want := []Leader{
+		{Kind: "streak", UserID: "@bob:x", DisplayName: "Bob", InRoom: true, Count: 2},
+		{Kind: "replies", UserID: "@alice:x", InRoom: true, Count: 4, Tied: 1},
+		{Kind: "media", UserID: "@bob:x", DisplayName: "Bob", InRoom: true, Count: 2},
+		{Kind: "reactions", UserID: "@gone:x", Count: 5},
+	}
+	if !slices.Equal(response.Leaders, want) {
+		t.Errorf("the leaders are %+v, want %+v", response.Leaders, want)
+	}
+
+	// A day alone is no streak
+	response = detailsResponse(everyone[:1], nil, nil, &first, first, "@bob:x", members)
+	if slices.ContainsFunc(response.Leaders, func(l Leader) bool { return l.Kind == "streak" }) {
+		t.Errorf("one active day leads the streaks: %+v", response.Leaders)
+	}
+
+	// Nothing counted has empty lists rather than null
+	encoded, err := json.Marshal(detailsResponse(nil, nil, nil, nil, statsToday, "@alice:x", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{`"first_day":null`, `"top":[]`, `"me":null`, `"leaders":[]`, `"hours":null`} {
+		if !strings.Contains(string(encoded), part) {
+			t.Errorf("nothing counted encodes as %s, without %s", encoded, part)
+		}
+	}
+}
+
+// The viewer's own place is told even when they are too far down to be listed
+func TestDetailsResponseFindsTheViewerBeyondTheTop(t *testing.T) {
+	var everyone []db.PersonPeriodStats
+	for i := range statsTopPeople + 5 {
+		everyone = append(everyone, db.PersonPeriodStats{UserID: fmt.Sprintf("@user%02d:x", i), StatCounts: db.StatCounts{Messages: 100 - i}})
+	}
+	response := detailsResponse(everyone, nil, nil, nil, statsToday, "@user12:x", nil)
+	if len(response.Top) != statsTopPeople || response.Me == nil || response.Me.Rank != 13 {
+		t.Errorf("%d are listed, and the viewer's place is %+v", len(response.Top), response.Me)
 	}
 }

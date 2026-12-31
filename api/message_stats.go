@@ -82,11 +82,95 @@ type PeopleResponse struct {
 	Me *PersonStats `json:"me"`
 }
 
-// RoomStatsResponse is the message stats of a room: its activity over a period, and the counts of
-// its people, which have no breakdown by date
+// SentCounts is how much was sent of each kind besides text messages, and how many of the messages were
+// replies, in a thread, or had a link or a question in them
+type SentCounts struct {
+	// Conversations is the messages sent once the room had been quiet for hours
+	Conversations  int `json:"conversations"`
+	Replies        int `json:"replies"`
+	ThreadMessages int `json:"thread_messages"`
+	Links          int `json:"links"`
+	Questions      int `json:"questions"`
+	// Emoji is how many emoji the text messages had, and Emotes the messages sent with /me
+	Emoji     int `json:"emoji"`
+	Emotes    int `json:"emotes"`
+	Images    int `json:"images"`
+	Videos    int `json:"videos"`
+	Audio     int `json:"audio"`
+	Files     int `json:"files"`
+	Stickers  int `json:"stickers"`
+	Reactions int `json:"reactions"`
+	Edits     int `json:"edits"`
+	// BotMessages is the messages addressed to the bot
+	BotMessages int `json:"bot_messages"`
+}
+
+// PeriodPerson is someone's place among the people of a room over a period
+type PeriodPerson struct {
+	UserID string `json:"user_id"`
+	// DisplayName is their display name in the room, left out if they have none or aren't in it
+	DisplayName string `json:"display_name,omitempty"`
+	// InRoom says they are a member of the room now
+	InRoom bool `json:"in_room"`
+	// Rank is their place by messages. People with the same count share a place.
+	Rank     int `json:"rank"`
+	Messages int `json:"messages"`
+	Words    int `json:"words"`
+	// Share is their share of the period's messages, from 0 to 1
+	Share float64 `json:"share"`
+	// ActiveDays is on how many days they sent anything, and LongestStreak the most of those in a row
+	ActiveDays    int `json:"active_days"`
+	LongestStreak int `json:"longest_streak"`
+}
+
+// Leader is who did the most of something over a period
+type Leader struct {
+	// Kind is what they did the most of, one of leaderKinds
+	Kind        string `json:"kind"`
+	UserID      string `json:"user_id"`
+	DisplayName string `json:"display_name,omitempty"`
+	InRoom      bool   `json:"in_room"`
+	Count       int    `json:"count"`
+	// Tied is how many others did it as much
+	Tied int `json:"tied"`
+}
+
+// DetailsResponse is what the people of a room sent over the activity's period, and when. It has been
+// counted by person and by the hour only since later than the messages per day were.
+type DetailsResponse struct {
+	// FirstDay is the first day this was counted on in the room, null if nothing has been
+	FirstDay *string `json:"first_day"`
+	// From is the first day covered: the start of the period, or FirstDay if that is later
+	From string `json:"from"`
+	// Messages is the text messages the shares are of
+	Messages    int        `json:"messages"`
+	PeopleCount int        `json:"people_count"`
+	Sent        SentCounts `json:"sent"`
+	// BotReactions is the reactions to the bot's own messages, which aren't told apart by who gave them
+	BotReactions int `json:"bot_reactions"`
+	// Hours is the text messages sent in each hour of the day, 0 to 23, in the bot's time zone. It's
+	// null when fewer than db.MinHourWriters people wrote in the period.
+	Hours []int `json:"hours"`
+	// Top are the people with the most text messages, most first
+	Top []PeriodPerson `json:"top"`
+	// Me is the viewer's own place, null if they sent no text messages in the period
+	Me *PeriodPerson `json:"me"`
+	// Leaders are who did the most of each of leaderKinds, without the kinds nobody did any of
+	Leaders []Leader `json:"leaders"`
+}
+
+// leaderKinds are what a room's leaders are listed for, besides messages, which Top ranks
+var leaderKinds = []string{
+	db.RankByStreak, db.RankByConversations, db.RankByReplies, db.RankByRepliesReceived, db.RankByLongestMessage, db.RankByQuestions, db.RankByLinks, db.RankByMedia, db.RankByStickers,
+	db.RankByEmoji, db.RankByEmotes, db.RankByReactions, db.RankByReactionsReceived, db.RankByEdits, db.RankByBotMessages,
+}
+
+// RoomStatsResponse is the message stats of a room: its activity over a period, what its people sent in
+// it, and their counts since counting began
 type RoomStatsResponse struct {
 	RoomID   string           `json:"room_id"`
 	Activity ActivityResponse `json:"activity"`
+	Details  DetailsResponse  `json:"details"`
 	People   PeopleResponse   `json:"people"`
 }
 
@@ -186,6 +270,21 @@ func respondRoomStats(c *gin.Context, roomID, viewerID string, days int) {
 		fail(err)
 		return
 	}
+	firstDetailed, err := db.GetFirstDetailedStatDate(ctx, roomID)
+	if err != nil {
+		fail(err)
+		return
+	}
+	everyone, err := db.GetPeriodStats(ctx, roomID, today.AddDate(0, 0, 1-days), today)
+	if err != nil {
+		fail(err)
+		return
+	}
+	hours, err := db.GetRoomHours(ctx, roomID, today.AddDate(0, 0, 1-days), today)
+	if err != nil {
+		fail(err)
+		return
+	}
 	totals, err := db.GetRoomMessageTotals(ctx, roomID)
 	if err != nil {
 		fail(err)
@@ -210,6 +309,7 @@ func respondRoomStats(c *gin.Context, roomID, viewerID string, days int) {
 	c.JSON(http.StatusOK, RoomStatsResponse{
 		RoomID:   roomID,
 		Activity: activityResponse(daily, first, days, today),
+		Details:  detailsResponse(everyone, daily, hours, firstDetailed, shownFrom(firstDetailed, days, today), viewerID, members),
 		People:   peopleResponse(totals, top, mine, members),
 	})
 }
@@ -320,9 +420,8 @@ func activityResponse(rows []db.RoomDailyStats, first *time.Time, days int, toda
 	return response
 }
 
-// peopleResponse lists the people counted in a room by the names its members go by there, and
-// says which of them aren't in it now
-func peopleResponse(totals db.RoomMessageTotals, top, mine []db.RankedMessageStats, members []db.RoomMember) PeopleResponse {
+// memberNames is the display name each member of a room goes by there, empty for one who has none
+func memberNames(members []db.RoomMember) map[string]string {
 	names := make(map[string]string, len(members))
 	for _, member := range members {
 		names[member.UserID] = ""
@@ -330,6 +429,96 @@ func peopleResponse(totals db.RoomMessageTotals, top, mine []db.RankedMessageSta
 			names[member.UserID] = *member.DisplayName
 		}
 	}
+	return names
+}
+
+// detailsResponse sums up what everyone sent in a room over a period from the given day on, and ranks
+// them, by the names its members go by there. daily is the room's own counts in the period.
+func detailsResponse(everyone []db.PersonPeriodStats, daily []db.RoomDailyStats, hours []int, first *time.Time, from time.Time, viewerID string, members []db.RoomMember) DetailsResponse {
+	response := DetailsResponse{From: from.Format(time.DateOnly), Hours: hours, Top: []PeriodPerson{}, Leaders: []Leader{}}
+	if first != nil {
+		firstDay := first.Format(time.DateOnly)
+		response.FirstDay = &firstDay
+	}
+
+	var total db.StatCounts
+	for _, person := range everyone {
+		total.Add(person.StatCounts)
+	}
+	response.Messages = total.Messages
+	response.Sent = SentCounts{
+		Conversations:  total.ConversationStarts,
+		Replies:        total.Replies,
+		ThreadMessages: total.ThreadMessages,
+		Links:          total.Links,
+		Questions:      total.Questions,
+		Emoji:          total.Emoji,
+		Emotes:         total.Emotes,
+		Images:         total.Images,
+		Videos:         total.Videos,
+		Audio:          total.Audio,
+		Files:          total.Files,
+		Stickers:       total.Stickers,
+		Reactions:      total.Reactions,
+		Edits:          total.Edits,
+		BotMessages:    total.BotMessages,
+	}
+
+	for _, day := range daily {
+		response.BotReactions += day.BotReactionCount
+	}
+
+	names := memberNames(members)
+	byMessages := db.RankPeople(everyone, db.RankByMessages)
+	response.PeopleCount = len(byMessages)
+	for i, stats := range byMessages {
+		if i >= statsTopPeople && stats.UserID != viewerID {
+			continue
+		}
+		name, inRoom := names[stats.UserID]
+		person := PeriodPerson{
+			UserID:        stats.UserID,
+			DisplayName:   name,
+			InRoom:        inRoom,
+			Rank:          stats.Rank,
+			Messages:      stats.Messages,
+			Words:         stats.Words,
+			Share:         share(stats.Messages, total.Messages),
+			ActiveDays:    stats.ActiveDays,
+			LongestStreak: stats.LongestStreak,
+		}
+		if i < statsTopPeople {
+			response.Top = append(response.Top, person)
+		}
+		if stats.UserID == viewerID {
+			response.Me = &person
+		}
+	}
+
+	for _, kind := range leaderKinds {
+		ranked := db.RankPeople(everyone, kind)
+		// A day alone is no streak
+		if len(ranked) == 0 || (kind == db.RankByStreak && ranked[0].LongestStreak < 2) {
+			continue
+		}
+		tied := 0
+		for _, other := range ranked[1:] {
+			if other.Rank == 1 {
+				tied++
+			}
+		}
+		name, inRoom := names[ranked[0].UserID]
+		response.Leaders = append(response.Leaders, Leader{
+			Kind: kind, UserID: ranked[0].UserID, DisplayName: name, InRoom: inRoom, Count: ranked[0].Count(kind), Tied: tied,
+		})
+	}
+	return response
+}
+
+// peopleResponse lists the people counted in a room by the names its members go by there, and
+// says which of them aren't in it now
+func peopleResponse(totals db.RoomMessageTotals, top, mine []db.RankedMessageStats, members []db.RoomMember) PeopleResponse {
+	names := memberNames(members)
 	person := func(stats db.RankedMessageStats) PersonStats {
 		name, inRoom := names[stats.UserID]
 		return PersonStats{

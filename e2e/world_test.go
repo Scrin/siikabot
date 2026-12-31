@@ -15,7 +15,7 @@ import (
 // What the dashboard shows, made through the bot the way people make it, for the tests of the API's contract with
 // the frontend and of the dashboard in a browser
 
-// dashboardWorld is a little of everything the dashboard shows: Alice and Bob in a named group room, and Alice's
+// dashboardWorld is a little of everything the dashboard shows: Alice, Bob and Carol in a named group room, and Alice's
 // direct chat with the bot
 type dashboardWorld struct {
 	alice, bob *User
@@ -36,15 +36,20 @@ func newDashboardWorld(t *testing.T, e *environment, admin *Dashboard) *dashboar
 	t.Helper()
 	w := &dashboardWorld{alice: e.User(t, "alice"), bob: e.User(t, "bob")}
 	w.roomName = "Room " + randomString()[:8]
-	w.room = e.Room(t, w.alice, []*User{w.bob}, WithName(w.roomName))
+	carol := e.User(t, "carol")
+	w.room = e.Room(t, w.alice, []*User{w.bob, carol}, WithName(w.roomName))
 	w.dm = e.Room(t, w.alice, nil)
 	w.reminder, w.memory, w.dmMemory = marker(t, "reminder"), marker(t, "memory"), marker(t, "dm-memory")
 	w.noticed, w.roomMemory, w.webhookName = marker(t, "noticed"), marker(t, "room-memory"), "Hook "+randomString()[:8]
 
 	// Messages to count
-	w.bob.Say(t, w.room, "a first message to count")
+	first := w.bob.Say(t, w.room, "a first message to count")
 	w.bob.Say(t, w.room, "a second message to count")
 	w.alice.Say(t, w.room, "and one of Alice's")
+	// The hours are shown only when at least three people wrote
+	carol.Say(t, w.room, "and one of Carol's")
+	w.alice.Reply(t, w.room, first, "is it https://example.org that counts them?")
+	w.alice.React(t, w.room, first, "👍")
 
 	w.room.WaitForBotMessage(t, w.alice.Say(t, w.room, "!remind 1h "+w.reminder), bodyContains(w.reminder))
 

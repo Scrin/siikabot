@@ -110,7 +110,16 @@ test("someone who logs in sees what's theirs, and none of the admin's cards", as
   const rooms = card(page, 'Rooms')
   await rooms.getByText(world.texts.roomName).click()
   const mostMessages = rooms.getByRole('list', { name: /most messages/i })
-  await expect(mostMessages.getByText(world.bob.userId.slice(1).split(':')[0]).first()).toBeVisible()
+  const bobsName = world.bob.userId.slice(1).split(':')[0]
+  await expect(mostMessages.getByText(bobsName).first()).toBeVisible()
+
+  // What was sent, who did the most of it and when, and the ranking over the period alone
+  const sent = rooms.getByRole('region', { name: 'What was sent' })
+  await expect(sent.getByText('Most reactions received').locator('..')).toContainText(bobsName)
+  await expect(sent.getByRole('group', { name: /by the hour of the day/ })).toBeVisible()
+  await rooms.getByRole('button', { name: 'Period', exact: true }).click()
+  await expect(rooms.getByText('Most messages · last 30 days')).toBeVisible()
+  await expect(mostMessages.getByText(bobsName).first()).toBeVisible()
 
   for (const title of ['Webhooks', 'Room memories', 'Usage', 'Configuration', 'Message activity']) {
     await expect(page.getByRole('region', { name: title, exact: true })).toHaveCount(0)

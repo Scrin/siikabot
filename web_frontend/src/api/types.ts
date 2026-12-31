@@ -319,9 +319,109 @@ export interface PeopleResponse {
   me: PersonStats | null
 }
 
+/**
+ * How much was sent of each kind besides text messages, and how many of the messages were replies, in a
+ * thread, or had a link or a question in them
+ */
+export interface SentCounts {
+  /** Messages sent once the room had been quiet for hours */
+  conversations: number
+  replies: number
+  thread_messages: number
+  links: number
+  questions: number
+  /** How many emoji the text messages had */
+  emoji: number
+  /** Messages sent with /me, which aren't among the text messages */
+  emotes: number
+  images: number
+  videos: number
+  audio: number
+  files: number
+  stickers: number
+  reactions: number
+  edits: number
+  /** Messages addressed to the bot */
+  bot_messages: number
+}
+
+/** Someone's place among the people of a room over a period */
+export interface PeriodPerson {
+  user_id: string
+  /** Their display name in the room, left out if they have none or aren't in it */
+  display_name?: string
+  in_room: boolean
+  /** Their place by messages. People with the same count share a place. */
+  rank: number
+  messages: number
+  words: number
+  /** Their share of the period's messages, from 0 to 1 */
+  share: number
+  /** On how many days they sent anything, and the most of those in a row */
+  active_days: number
+  longest_streak: number
+}
+
+/** What a room's leaders are listed for */
+export type LeaderKind =
+  | 'streak'
+  | 'conversations_started'
+  | 'replies'
+  | 'replies_received'
+  | 'longest_message'
+  | 'questions'
+  | 'links'
+  | 'media'
+  | 'stickers'
+  | 'emoji'
+  | 'emotes'
+  | 'reactions'
+  | 'reactions_received'
+  | 'edits'
+  | 'bot_messages'
+
+/** Who did the most of something over a period */
+export interface Leader {
+  kind: LeaderKind
+  user_id: string
+  display_name?: string
+  in_room: boolean
+  count: number
+  /** How many others did it as much */
+  tied: number
+}
+
+/**
+ * What the people of a room sent over the activity's period, and when. Counted by person and by the hour
+ * only since later than the messages per day were.
+ */
+export interface DetailsResponse {
+  /** The first day this was counted on in the room, null if nothing has been */
+  first_day: string | null
+  /** The first day covered: the start of the period, or first_day if that is later */
+  from: string
+  messages: number
+  people_count: number
+  sent: SentCounts
+  /** The reactions to the bot's own messages, which aren't told apart by who gave them */
+  bot_reactions: number
+  /**
+   * The text messages sent in each hour of the day, 0 to 23, in the bot's time zone, null when too few
+   * people wrote in the period for them not to show when one person is around
+   */
+  hours: number[] | null
+  /** The people with the most text messages, most first */
+  top: PeriodPerson[]
+  /** The viewer's own place, null if they sent no text messages in the period */
+  me: PeriodPerson | null
+  /** Who did the most of each kind, without the kinds nobody did any of */
+  leaders: Leader[]
+}
+
 export interface RoomStatsResponse {
   room_id: string
   activity: ActivityResponse
+  details: DetailsResponse
   people: PeopleResponse
 }
 

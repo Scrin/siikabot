@@ -4,6 +4,7 @@ import (
 	"context"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/Scrin/siikabot/api"
 	"github.com/Scrin/siikabot/auth"
@@ -56,6 +57,9 @@ func handleTextEvent(ctx context.Context, evt *event.Event) {
 
 	content := evt.Content.AsMessage()
 	isEdit := content.RelatesTo.GetReplaceID() != ""
+	// Taken before the work of routing, so that what arrives before midnight counts for that day
+	arrived := time.Now()
+	countDetails(ctx, evt, attrs, arrived)
 
 	// What the message was handled as, if anything
 	var handled constants.Command
@@ -139,6 +143,9 @@ func handleTextEvent(ctx context.Context, evt *event.Event) {
 	// Every other message from someone else is one the chat model never sees, and only how many
 	// there were is kept. An edit changes a message that was already counted.
 	routedToChat := handled == constants.CommandMention || handled == constants.CommandReply
+	if routedToChat {
+		countToBot(ctx, evt, attrs, arrived)
+	}
 	if !routedToChat && !isEdit {
 		if err := db.CountUnseenMessage(ctx, evt.RoomID.String()); err != nil {
 			// Already logged. The count is only ever a hint.
@@ -214,6 +221,9 @@ func handleEvent(ctx context.Context, evt *event.Event, wasEncrypted bool) {
 	switch evt.Type {
 	case event.EventMessage:
 		handleTextEvent(ctx, evt)
+	case event.EventReaction, event.EventSticker:
+		// Nothing but counted
+		countDetails(ctx, evt, messageAttrs(evt.RoomID.String(), evt.Sender.String(), evt.ID.String()), time.Now())
 	case event.StateMember:
 		handleMemberEvent(ctx, evt)
 	case event.EventRedaction:
