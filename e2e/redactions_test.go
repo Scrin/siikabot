@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -55,15 +56,28 @@ func heldModel(t *testing.T, e *environment, room *Room) (release func()) {
 }
 
 // settle waits until the bot has handled everything sent to a room so far. The bot handles a room's events in
-// order, and counts a message that doesn't address it as soon as it handles it, so once a probe is counted, what
-// came before it has been handled.
+// order, and adds a message to its sender's statistics once it gets to it, so when a probe is in them, what came
+// before it has been handled.
+//
+// The probe is longer than all that may still be on its way to the statistics together, so only the probe can
+// take them that far. They only ever grow, unlike the count of the messages the bot didn't see, which a message
+// addressed to the bot sets back to 0: waiting for that to change can miss the change, or take the reset for it.
 func settle(t *testing.T, e *environment, room *Room, u *User) {
 	t.Helper()
-	before := e.Query(t, "SELECT coalesce(sum(count), 0) FROM chat_unseen_messages WHERE room_id = $1", room.ID.String())[0]
-	u.Say(t, room, "probe")
-	eventually(t, "the bot to catch up", func() bool {
-		return e.Query(t, "SELECT coalesce(sum(count), 0) FROM chat_unseen_messages WHERE room_id = $1", room.ID.String())[0] != before
-	})
+	characters := func() int {
+		t.Helper()
+		sum := e.Query(t, "SELECT coalesce(sum(character_count), 0)::text FROM message_stats WHERE room_id = $1 AND user_id = $2",
+			room.ID.String(), u.ID.String())[0]
+		n, err := strconv.Atoi(sum)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	probe := strings.Repeat("probe ", 1000)
+	want := characters() + len(probe)
+	u.Say(t, room, probe)
+	eventually(t, "the bot to catch up", func() bool { return characters() >= want })
 }
 
 func TestRedactedQuestionLeavesTheHistory(t *testing.T) {
