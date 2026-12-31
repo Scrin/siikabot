@@ -125,7 +125,8 @@ var settings = []setting{
 		help: "Caps the length of one answer, so that a runaway generation isn't billed in full. It's generous " +
 			"enough that ordinary answers aren't affected, since the system prompt already asks for short ones. A " +
 			"model that reasons counts its reasoning against it too, and one that spends all of it reasoning gives " +
-			"no answer at all.",
+			"no answer at all. Thinking back over a room may always write at least " + strconv.Itoa(minReflectionTokens) +
+			" tokens, however low this is.",
 		allowed: func(db.ChatConfig) string { return fmt.Sprintf("1 to %d tokens", maxResponseTokensBound) },
 		example: "4096",
 		show:    func(cfg db.ChatConfig) string { return strconv.Itoa(cfg.MaxResponseTokens) },

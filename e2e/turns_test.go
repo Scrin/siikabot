@@ -362,19 +362,24 @@ func TestQuietRoomsAreThoughtBackOver(t *testing.T) {
 	}
 }
 
-// A pass whose answer was cut off doesn't count as having thought back over the conversations (B1)
+// A pass whose answer was cut off doesn't count as having thought back over the conversations
 func TestCutOffPassDoesntAdvance(t *testing.T) {
-	knownBug(t, "B1", "a pass whose answer was cut off counts as a clean unchanged pass")
 	e := setUp(t)
 	alice, bob := e.User(t, "alice"), e.User(t, "bob")
 	room := e.Room(t, alice, []*User{bob})
 	admin := e.Login(t, e.admin, e.Room(t, e.admin, nil))
-	reflection(t, e, room, func(fakenet.ModelRequest) fakenet.Reply { return fakenet.Reply{FinishReason: "length"} })
+	reflection(t, e, room, func(req fakenet.ModelRequest) fakenet.Reply {
+		// Chat answers may be capped far lower than a pass that revises many memories needs
+		if req.MaxTokens < 8192 {
+			t.Errorf("a pass may write %d tokens, want at least 8192", req.MaxTokens)
+		}
+		return fakenet.Reply{FinishReason: "length"}
+	})
 
 	room.WaitForBot(t, alice.Ask(t, room, "let's talk about fish"))
 	reflect(t, admin, room)
-	if progress := e.Query(t, "SELECT reflected_until FROM room_memory_progress WHERE room_id = $1", room.ID.String()); len(progress) == 1 && progress[0] != "0" {
-		t.Errorf("a cut-off pass moved the progress to %s", progress[0])
+	if progress := e.Query(t, "SELECT reflected_until || ' ' || last_outcome FROM room_memory_progress WHERE room_id = $1", room.ID.String()); len(progress) != 1 || progress[0] != "0 cut_off" {
+		t.Errorf("after a cut-off pass the room's progress is %q, want where it was", progress)
 	}
 }
 

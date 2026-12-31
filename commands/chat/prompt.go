@@ -82,11 +82,13 @@ func lookUpRoom(ctx context.Context, roomID string) roomInfo {
 	return roomInfo{id: roomID, Room: room, known: true}
 }
 
-// isDM reports whether the room is a direct chat: the bot and exactly one other member. A room that
-// couldn't be looked up counts as a group, which shows fewer memories rather than more.
+// isDM reports whether the room is a direct chat: the bot and exactly one other member, with nobody else
+// invited. Someone invited may join at any time and read what was said since, or before, so the room is a
+// group from the invitation on. A room that couldn't be looked up counts as a group too, which shows
+// fewer memories rather than more.
 func (r roomInfo) isDM() bool {
 	_, hasBot := r.Member(config.UserID)
-	return r.known && len(r.Members) == 2 && hasBot
+	return r.known && len(r.Members) == 2 && hasBot && r.Invited == 0
 }
 
 // memoryView is where memories are used from in this room

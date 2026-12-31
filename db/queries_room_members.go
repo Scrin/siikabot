@@ -175,6 +175,17 @@ func GetJoinedMembers(ctx context.Context, roomID string) ([]RoomMember, error) 
 	return members, nil
 }
 
+// CountInvited returns how many people are invited into a room and haven't joined it
+func CountInvited(ctx context.Context, roomID string) (int, error) {
+	var count int
+	err := pool.QueryRow(ctx, "SELECT count(*) FROM room_members WHERE room_id = $1 AND membership = 'invite'", roomID).Scan(&count)
+	if err != nil {
+		log.Error().Ctx(ctx).Err(err).Str("room_id", roomID).Msg("Failed to count the people invited into a room")
+		return 0, err
+	}
+	return count, nil
+}
+
 // FindJoinedRooms returns the rooms, among those the bot is in, that a user has joined, ordered by
 // room ID. For the bot itself, that is every room it is in.
 func FindJoinedRooms(ctx context.Context, userID string) ([]string, error) {

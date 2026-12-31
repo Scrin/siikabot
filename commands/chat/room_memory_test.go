@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +99,46 @@ func TestRenderConversation(t *testing.T) {
 	unanswered := renderConversation(1, conversation{question: questionRow("$u", "hello").UserTurn()})
 	if !strings.HasSuffix(unanswered, "(You didn't answer.)") {
 		t.Errorf("an unanswered conversation reads:\n%s", unanswered)
+	}
+}
+
+// What someone told the bot alone, before the room had two people in it besides the bot, isn't the group's to
+// hear. A room that has only one of them has nothing for a group.
+func TestGroupConversations(t *testing.T) {
+	at := func(minutes int) time.Time { return reflectionTime.Add(time.Duration(minutes) * time.Minute) }
+	joined := func(userID string, minutes int) db.RoomMember {
+		return db.RoomMember{UserID: userID, Membership: "join", Since: at(minutes)}
+	}
+	var conversations []conversation
+	for _, minutes := range []int{0, 10, 20, 30} {
+		row := questionRow(fmt.Sprintf("$%d", minutes), "hello")
+		sentAt := at(minutes)
+		row.SentAt = &sentAt
+		conversations = append(conversations, conversation{question: row.UserTurn()})
+	}
+
+	for name, test := range map[string]struct {
+		members []db.RoomMember
+		want    string
+	}{
+		"a group from the start": {[]db.RoomMember{joined(alice.UserID, -20), joined(bob.UserID, -10), joined(testBotUserID, -5)}, "[$0 $10 $20 $30]"},
+		"others joined later":    {[]db.RoomMember{joined(alice.UserID, -20), joined(testBotUserID, -10), joined(bob.UserID, 20), joined(carol.UserID, 25)}, "[$20 $30]"},
+		// Alice left and joined again, so for all the bot knows Bob was alone with it until then
+		"someone joined again": {[]db.RoomMember{joined(alice.UserID, 15), joined(bob.UserID, -10), joined(testBotUserID, -5)}, "[$20 $30]"},
+		"one person":           {[]db.RoomMember{joined(alice.UserID, -20), joined(testBotUserID, -10)}, "[]"},
+	} {
+		if got := fmt.Sprint(turnEventIDs(groupConversations(conversations, test.members))); got != test.want {
+			t.Errorf("%s: the pass reads %s, want %s", name, got, test.want)
+		}
+	}
+}
+
+// An answer that ran out of tokens, or was stopped, may be missing changes
+func TestFinished(t *testing.T) {
+	for reason, want := range map[string]bool{"stop": true, "tool_calls": true, "length": false, "content_filter": false, "": false} {
+		if got := finished(reason); got != want {
+			t.Errorf("finished(%q) = %v, want %v", reason, got, want)
+		}
 	}
 }
 

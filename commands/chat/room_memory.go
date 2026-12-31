@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +58,11 @@ const (
 // one too
 const maxReflectionFailures = 3
 
+// minReflectionTokens is the least a pass may write, however low max_response_tokens is. That setting is
+// sized for short chat answers, while a pass may rewrite many memories in one go, and a model that reasons
+// counts its reasoning against the cap too.
+const minReflectionTokens = 8192
+
 // What starts a pass
 const (
 	// TriggerSchedule is a room that has been quiet for room_memory_delay
@@ -75,6 +81,8 @@ const (
 	// Skips
 	reflectionDirectChat = "direct_chat"
 	reflectionNothingNew = "nothing_new"
+	// reflectionOneToOne is a group room whose new conversations are all from when only one person was in it
+	reflectionOneToOne = "one_to_one"
 
 	// Failures
 	reflectionRoomUnknown         = "room_unknown"
@@ -83,6 +91,7 @@ const (
 	reflectionTimeout             = "timeout"
 	reflectionRequestFailed       = "request_failed"
 	reflectionNoChoices           = "no_choices"
+	reflectionCutOff              = "cut_off"
 	reflectionInvalidChanges      = "invalid_changes"
 	reflectionSaveFailed          = "save_failed"
 )
@@ -409,6 +418,7 @@ func (p *pass) run(ctx context.Context) {
 	var room roomInfo
 	var conversations []conversation
 	var memories []db.RoomMemory
+	leftOut := 0
 	failure := ""
 	err := step(ctx, "load", func(ctx context.Context, span trace.Span) error {
 		room = lookUpRoom(ctx, roomID)
@@ -428,6 +438,15 @@ func (p *pass) run(ctx context.Context) {
 		}
 		conversations = conversationsOf(rows)
 
+		members, err := db.GetJoinedMembers(ctx, roomID)
+		if err != nil {
+			failure = reflectionRoomUnknown
+			return err
+		}
+		all := len(conversations)
+		conversations = groupConversations(conversations, members)
+		leftOut = all - len(conversations)
+
 		memories, err = db.GetRoomMemories(ctx, roomID)
 		if err != nil {
 			failure = reflectionMemoriesUnavailable
@@ -437,6 +456,7 @@ func (p *pass) run(ctx context.Context) {
 		span.SetAttributes(
 			attribute.Int("siikabot.room_memory.history_rows", len(rows)),
 			attribute.Int("siikabot.room_memory.conversation_count", len(conversations)),
+			attribute.Int("siikabot.room_memory.one_to_one_conversation_count", leftOut),
 			attribute.Int("siikabot.room_memory.memory_count", len(memories)),
 			attribute.StringSlice("siikabot.room_memory.memories", memoryLines(memories)),
 			attribute.StringSlice("siikabot.room_memory.turn_event_ids", turnEventIDs(conversations)),
@@ -452,6 +472,10 @@ func (p *pass) run(ctx context.Context) {
 		return
 	}
 	if len(conversations) == 0 {
+		if leftOut > 0 {
+			p.skip(ctx, reflectionOneToOne)
+			return
+		}
 		// Only answers whose questions an earlier pass covered
 		p.skip(ctx, reflectionNothingNew)
 		return
@@ -483,6 +507,7 @@ func (p *pass) run(ctx context.Context) {
 		Int64("after", p.state.After).
 		Int64("until", p.state.Until).
 		Int("conversation_count", len(conversations)).
+		Int("one_to_one_conversation_count", leftOut).
 		Int("shown_conversation_count", p.result.Shown).
 		Int("cut_conversation_count", len(conversations)-p.result.Shown).
 		Int("memory_count", len(memories)).
@@ -491,7 +516,7 @@ func (p *pass) run(ctx context.Context) {
 		Msg("Thinking back over a room's conversations")
 
 	// The model call, traced by the API client, with a gateway's own spans below it when it traces
-	maxTokens := p.cfg.MaxResponseTokens
+	maxTokens := max(p.cfg.MaxResponseTokens, minReflectionTokens)
 	resp, err := llm.SendChatRequest(ctx, llm.ChatRequest{
 		Model: p.cfg.Model,
 		Messages: []llm.Message{
@@ -538,6 +563,7 @@ func (p *pass) run(ctx context.Context) {
 
 	// Decide: what the model answered and why, and which of its changes break the rules
 	var decisions []changeDecision
+	failure = reflectionInvalidChanges
 	err = step(ctx, "decide", func(ctx context.Context, span trace.Span) error {
 		choice := resp.Choices[0]
 		reply, _ := choice.Message.Content.(string)
@@ -560,6 +586,13 @@ func (p *pass) run(ctx context.Context) {
 			Str("reasoning", choice.Message.ReasoningText()).
 			Strs("arguments", arguments).
 			Msg("The model answered a pass over a room")
+
+		// An answer that didn't end on its own may be missing changes, or hold half of one. Counted as an
+		// answer, it would leave the conversations behind with nothing learned from them.
+		if !finished(choice.FinishReason) {
+			failure = reflectionCutOff
+			return fmt.Errorf("the model's answer didn't finish: %q", choice.FinishReason)
+		}
 
 		var err error
 		decisions, err = memoryChanges(choice.Message.ToolCalls, memories)
@@ -607,8 +640,8 @@ func (p *pass) run(ctx context.Context) {
 		return nil
 	})
 	if err != nil {
-		p.saveUsage(ctx, usage, reflectionInvalidChanges)
-		p.fail(ctx, reflectionInvalidChanges, err)
+		p.saveUsage(ctx, usage, failure)
+		p.fail(ctx, failure, err)
 		return
 	}
 
@@ -931,6 +964,41 @@ func conversationsOf(rows []db.ChatMessage) []conversation {
 		}
 	}
 	return conversations
+}
+
+// groupConversations returns the conversations a group room's pass may read: those from after the room had
+// two people in it besides the bot. Until then someone was talking to the bot alone, and what they said
+// isn't the group's to hear, though the pass that would have treated it as a direct chat hadn't run by the
+// time the others joined.
+//
+// It goes by when the current members joined, so it errs towards leaving out too much, for example after
+// someone has left and joined again.
+func groupConversations(conversations []conversation, joined []db.RoomMember) []conversation {
+	var since []time.Time
+	for _, member := range joined {
+		if member.UserID != config.UserID {
+			since = append(since, member.Since)
+		}
+	}
+	if len(since) < 2 {
+		return nil
+	}
+	slices.SortFunc(since, time.Time.Compare)
+	groupSince := since[1]
+
+	var shown []conversation
+	for _, c := range conversations {
+		if !c.question.SentAt.Before(groupSince) {
+			shown = append(shown, c)
+		}
+	}
+	return shown
+}
+
+// finished reports whether a finish reason says that the model's answer ended on its own, rather than by
+// running out of tokens or being stopped by a filter
+func finished(finishReason string) bool {
+	return finishReason == "stop" || finishReason == "tool_calls"
 }
 
 // renderConversation renders a turn for a pass: the message as the chat showed it, with its header and

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Scrin/siikabot/db"
 	"github.com/rs/zerolog/log"
 	"maunium.net/go/mautrix/id"
 )
@@ -24,6 +25,8 @@ type Room struct {
 	Name string
 	// Members are the joined members, sorted by user ID
 	Members []Member
+	// Invited is how many people are invited and haven't joined yet
+	Invited int
 }
 
 // Member returns the joined member with the given user ID, if there is one
@@ -51,8 +54,8 @@ var roomCache = struct {
 	entries map[string]roomEntry
 }{entries: make(map[string]roomEntry)}
 
-// GetRoom returns a room's name and joined members. It is cached until a membership or name change
-// for the room arrives through sync.
+// GetRoom returns a room's name, its joined members and how many more are invited. It is cached until a
+// membership or name change for the room arrives through sync.
 func GetRoom(ctx context.Context, roomID string) (Room, error) {
 	roomCache.Lock()
 	entry, ok := roomCache.entries[roomID]
@@ -67,7 +70,13 @@ func GetRoom(ctx context.Context, roomID string) (Room, error) {
 		return Room{}, fmt.Errorf("failed to get joined members: %w", err)
 	}
 
-	room := Room{Name: GetRoomName(ctx, roomID)}
+	invited, err := db.CountInvited(ctx, roomID)
+	if err != nil {
+		// Already logged
+		return Room{}, fmt.Errorf("failed to count invited members: %w", err)
+	}
+
+	room := Room{Name: GetRoomName(ctx, roomID), Invited: invited}
 	for userID, member := range resp.Joined {
 		room.Members = append(room.Members, Member{UserID: userID.String(), DisplayName: member.DisplayName})
 	}

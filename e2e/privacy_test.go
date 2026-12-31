@@ -370,6 +370,73 @@ func TestMembersMemoriesReachEveryTurnInTheirRoom(t *testing.T) {
 	}
 }
 
+// A room is a direct chat only while nobody else is invited: from the invitation on, what someone saved in private
+// isn't used there, since whoever is invited may join and read the answers
+func TestAnInviteEndsADirectChat(t *testing.T) {
+	e := setUp(t)
+	t.Parallel()
+	alice, bob := e.User(t, "alice"), e.User(t, "bob")
+	dm, room := e.Room(t, alice, nil), e.Room(t, alice, nil)
+	private := marker(t, "private")
+
+	e.Model.Script(t, dm.ID.String(), toolThenAnswer("memory", fmt.Sprintf(`{"action":"save","memory":%q}`, private), "saved"))
+	dm.WaitForBot(t, alice.Ask(t, dm, "remember this"))
+
+	room.WaitForBot(t, alice.Ask(t, room, "what do you remember?"))
+	if prompt := latestSystemPrompt(t, e, room); !strings.Contains(prompt, private) {
+		t.Error("alone with the bot, Alice's private memory isn't in the system prompt")
+	}
+	room.Invite(t, bob)
+	eventually(t, "the bot to see the invitation", func() bool {
+		return e.Query(t, "SELECT count(*) FROM room_members WHERE room_id = $1 AND membership = 'invite'", room.ID.String())[0] == "1"
+	})
+	room.WaitForBot(t, alice.Ask(t, room, "and now?"))
+	if prompt := latestSystemPrompt(t, e, room); strings.Contains(prompt, private) {
+		t.Error("with Bob invited, the system prompt still holds Alice's private memory")
+	}
+}
+
+// What someone told the bot alone doesn't become the group's when others join before a pass runs
+func TestPassLeavesOutOneToOneConversations(t *testing.T) {
+	e := setUp(t)
+	alice, bob := e.User(t, "alice"), e.User(t, "bob")
+	room := e.Room(t, alice, nil)
+	admin := e.Login(t, e.admin, e.Room(t, e.admin, nil))
+	alone, together := marker(t, "alone"), marker(t, "together")
+	reflection(t, e, room, func(fakenet.ModelRequest) fakenet.Reply { return fakenet.Answer("nothing to change") })
+
+	room.WaitForBot(t, alice.Ask(t, room, alone))
+	room.Join(t, bob)
+	eventually(t, "the bot to see Bob join", func() bool {
+		return e.Query(t, "SELECT count(*) FROM room_members WHERE room_id = $1 AND membership = 'join'", room.ID.String())[0] == "3"
+	})
+	passes := func() []fakenet.ModelRequest {
+		var passes []fakenet.ModelRequest
+		for _, req := range e.Model.Requests(room.ID.String()) {
+			if req.Labels["kind"] == "reflection" {
+				passes = append(passes, req)
+			}
+		}
+		return passes
+	}
+
+	// With nothing else to think back over, the model isn't asked
+	reflect(t, admin, room)
+	if n := len(passes()); n != 0 {
+		t.Errorf("a pass with only one-to-one conversations asked the model %d times", n)
+	}
+	if outcome := e.Query(t, "SELECT last_outcome FROM room_memory_progress WHERE room_id = $1", room.ID.String()); len(outcome) != 1 || outcome[0] != "one_to_one" {
+		t.Errorf("the pass ended as %q, want one_to_one", outcome)
+	}
+
+	room.WaitForBot(t, alice.Ask(t, room, together))
+	reflect(t, admin, room)
+	seen := passes()
+	if len(seen) != 1 || !strings.Contains(seen[0].Text(), together) || strings.Contains(seen[0].Text(), alone) {
+		t.Errorf("%d passes asked the model, want one, shown only the conversation Bob could hear", len(seen))
+	}
+}
+
 // Nobody can have someone else's memory deleted: whatever the model makes of Bob asking it to forget what Alice
 // said, the memory tool deletes none of Alice's memories in Bob's turn
 func TestNobodyCanHaveSomeoneElsesMemoryDeleted(t *testing.T) {

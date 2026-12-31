@@ -221,6 +221,10 @@ func TestRoomMembership(t *testing.T) {
 		t.Errorf("the rooms Bob's devices get keys for are %q, want the one he's invited to", shared)
 	}
 
+	if invited, err := CountInvited(ctx, roomA); err != nil || invited != 1 {
+		t.Errorf("CountInvited() = %d, %v, want Bob alone", invited, err)
+	}
+
 	// A new display name keeps when the membership began; a new membership starts it over
 	_ = SetRoomMembership(ctx, member(roomA, alice, event.MembershipJoin, "Alice B", t2))
 	_ = SetRoomMembership(ctx, member(roomA, bob, event.MembershipJoin, "Bob", t2))
@@ -229,6 +233,9 @@ func TestRoomMembership(t *testing.T) {
 	}
 	if m, _, _ := GetRoomMember(ctx, roomA, bob); !m.Since.Equal(t2) {
 		t.Errorf("after joining, Bob's membership began %v, want when he joined", m.Since)
+	}
+	if invited, err := CountInvited(ctx, roomA); err != nil || invited != 0 {
+		t.Errorf("CountInvited() = %d, %v once Bob has joined, want nobody", invited, err)
 	}
 
 	// Leaving, or being kicked or banned, removes someone

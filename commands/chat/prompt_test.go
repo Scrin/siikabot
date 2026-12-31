@@ -67,6 +67,19 @@ func TestRoomSectionDescribesADM(t *testing.T) {
 	}
 }
 
+// Someone invited may join at any time and read what was said, so the room is a group from then on
+func TestAPendingInviteMakesARoomAGroup(t *testing.T) {
+	room := testRoom("", alice, botSelf)
+	room.Invited = 1
+
+	if room.isDM() || room.memoryView().IsDM {
+		t.Error("a room someone else is invited to counts as a direct chat")
+	}
+	if got := roomSection(room); !strings.HasPrefix(got, "## This room\ngroup room, 2 members:") {
+		t.Errorf("roomSection() = %q, want a group room", got)
+	}
+}
+
 func TestRoomSectionOfAnUnknownRoom(t *testing.T) {
 	room := roomInfo{id: "!room:example.com"}
 
