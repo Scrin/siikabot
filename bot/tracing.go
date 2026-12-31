@@ -15,11 +15,18 @@ var tracer = tracing.Tracer("github.com/Scrin/siikabot/bot")
 //
 // The span is started and ended inside the goroutine — see tracing.Run, which also recovers a panic
 // in fn so a bad handler records what happened instead of taking the process down with it.
-func traced(ctx context.Context, name string, attrs []attribute.KeyValue, fn func(context.Context)) {
-	go tracing.Run(ctx, tracer, name, fn,
-		trace.WithSpanKind(trace.SpanKindConsumer),
-		trace.WithAttributes(attrs...),
-	)
+//
+// The channel it returns is closed when fn is done, for work that has to come after it.
+func traced(ctx context.Context, name string, attrs []attribute.KeyValue, fn func(context.Context)) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tracing.Run(ctx, tracer, name, fn,
+			trace.WithSpanKind(trace.SpanKindConsumer),
+			trace.WithAttributes(attrs...),
+		)
+	}()
+	return done
 }
 
 // messageAttrs describes the Matrix message that triggered a span.

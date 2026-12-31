@@ -25,10 +25,22 @@ func TestStats(t *testing.T) {
 		bob.Say(t, room, fmt.Sprintf("message number %d", i))
 	}
 
-	// !stats is a message too, which may be counted by the time the bot answers
+	// !stats is a message too, and is counted by the time the bot answers
 	own := room.WaitForBot(t, bob.Say(t, room, "!stats"))
-	if !strings.Contains(own.Body, "Messages: 3") && !strings.Contains(own.Body, "Messages: 4") {
+	if strings.Count(own.Body, "Messages: 4") != 2 {
 		t.Errorf("Bob's !stats answered %q", own.Body)
+	}
+	// Bob by name, and by a mention, which clients write as the name with a link to the user
+	named := room.WaitForBot(t, alice.Say(t, room, "!stats @"+strings.ToUpper(bob.ID.Localpart())))
+	mentioned := room.WaitForBot(t, alice.Send(t, room, map[string]any{"msgtype": "m.text", "body": "!stats Bob", "format": "org.matrix.custom.html",
+		"formatted_body": fmt.Sprintf(`!stats <a href="https://matrix.to/#/%s">Bob</a>`, bob.ID)}))
+	for how, answer := range map[string]string{"by name": named.Body, "by a mention": mentioned.Body} {
+		if !strings.Contains(answer, "Messages: 4") {
+			t.Errorf("!stats for Bob %s answered %q", how, answer)
+		}
+	}
+	if stranger := room.WaitForBot(t, alice.Say(t, room, "!stats Nobody")); !strings.Contains(stranger.Body, "don't recognise") {
+		t.Errorf("!stats for a name nobody has answered %q", stranger.Body)
 	}
 	if never := room.WaitForBot(t, alice.Say(t, room, "!stats @nobody:localhost")); !strings.Contains(never.Body, "No stats") {
 		t.Errorf("!stats for someone with no messages answered %q", never.Body)

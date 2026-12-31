@@ -131,6 +131,19 @@ func TestConversationStarts(t *testing.T) {
 	waitForCounts(t, e, room, alice, "message_count, conversation_start_count", "1 0")
 }
 
+// !stats has its own message in it even when that's the first one counted in the room
+func TestStatsAsTheFirstMessage(t *testing.T) {
+	e := setUp(t)
+	t.Parallel()
+	alice := e.User(t, "alice")
+	for range 5 {
+		room := e.Room(t, alice, nil)
+		if answer := room.WaitForBot(t, alice.Say(t, room, "!stats")); strings.Count(answer.Body, "Messages: 1") != 2 {
+			t.Errorf("!stats as the first message answered %q", answer.Body)
+		}
+	}
+}
+
 // Someone who has only sent pictures has stats too
 func TestStatsOfSomeoneWithoutTextMessages(t *testing.T) {
 	e := setUp(t)

@@ -59,7 +59,7 @@ func handleTextEvent(ctx context.Context, evt *event.Event) {
 	isEdit := content.RelatesTo.GetReplaceID() != ""
 	// Taken before the work of routing, so that what arrives before midnight counts for that day
 	arrived := time.Now()
-	countDetails(ctx, evt, attrs, arrived)
+	details := countDetails(ctx, evt, attrs, arrived)
 
 	// What the message was handled as, if anything
 	var handled constants.Command
@@ -83,7 +83,7 @@ func handleTextEvent(ctx context.Context, evt *event.Event) {
 
 		// Track message stats asynchronously. Not for an edit, which changes a message that was
 		// already counted.
-		traced(ctx, "stats.message", attrs, func(ctx context.Context) {
+		messages := traced(ctx, "stats.message", attrs, func(ctx context.Context) {
 			db.UpdateMessageStats(ctx, evt.RoomID.String(), evt.Sender.String(), msg)
 		})
 		traced(ctx, "stats.room_daily", attrs, func(ctx context.Context) {
@@ -115,7 +115,8 @@ func handleTextEvent(ctx context.Context, evt *event.Event) {
 			})
 		case constants.CommandStats:
 			traced(ctx, "command.stats", attrs, func(ctx context.Context) {
-				stats.Handle(ctx, evt.RoomID.String(), evt.Sender.String(), msg)
+				waitUntilCounted(ctx, details, messages)
+				stats.Handle(ctx, evt.RoomID.String(), evt.Sender.String(), msg, formattedBody)
 			})
 		default:
 			handled = routeToChat(ctx, evt, attrs, msg, formattedBody, nil)

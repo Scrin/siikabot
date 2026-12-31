@@ -159,3 +159,22 @@ func TestStartsConversation(t *testing.T) {
 		t.Errorf("the past was looked up %d times, want once a room", lookups)
 	}
 }
+
+// An answer about the statistics comes after the message asking for it is counted, unless that takes too long
+func TestWaitUntilCounted(t *testing.T) {
+	counted := false
+	release := make(chan struct{})
+	counting := traced(context.Background(), "stats.test", nil, func(context.Context) {
+		<-release
+		counted = true
+	})
+	go close(release)
+	waitUntilCounted(context.Background(), nil, counting)
+	if !counted {
+		t.Error("it didn't wait for the counting")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	waitUntilCounted(ctx, make(chan struct{}))
+}

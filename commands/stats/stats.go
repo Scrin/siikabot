@@ -11,14 +11,15 @@ import (
 	"github.com/Scrin/siikabot/llmtools"
 	"github.com/Scrin/siikabot/matrix"
 	"github.com/rs/zerolog/log"
+	"maunium.net/go/mautrix/id"
 )
 
-func Handle(ctx context.Context, roomID, sender, msg string) {
-	args := strings.Fields(msg)
-
-	userID := sender
-	if len(args) >= 2 {
-		userID = args[1]
+// Handle handles the !stats command: the message statistics of its sender, or of the one it names
+func Handle(ctx context.Context, roomID, sender, msg, formattedBody string) {
+	userID, problem := target(ctx, roomID, sender, msg, formattedBody)
+	if problem != "" {
+		matrix.SendNotice(ctx, roomID, problem)
+		return
 	}
 
 	log.Debug().Ctx(ctx).
@@ -65,6 +66,60 @@ func Handle(ctx context.Context, roomID, sender, msg string) {
 		Str("target_user_id", userID).
 		Int("message_count", stats.MessageCount).
 		Msg("Stats command completed")
+}
+
+// target finds whose stats a message asks for: its sender's, when it names nobody. Otherwise it names someone with
+// a mention, a full user ID, or the name of someone in the room. When it can't tell who is meant, it returns what
+// to answer instead.
+func target(ctx context.Context, roomID, sender, msg, formattedBody string) (userID, problem string) {
+	args := strings.Fields(msg)
+	if len(args) < 2 {
+		return sender, ""
+	}
+	if mentioned := matrix.PillUserIDs(matrix.StripMxReply(formattedBody)); len(mentioned) > 0 {
+		return mentioned[0], ""
+	}
+	// Someone who has left the room still has stats, and goes by their user ID
+	if _, _, err := id.UserID(args[1]).Parse(); err == nil {
+		return args[1], ""
+	}
+
+	name := strings.Join(args[1:], " ")
+	members, err := db.GetJoinedMembers(ctx, roomID)
+	if err != nil {
+		// Already logged
+		return "", "Failed to look up who is in this room"
+	}
+	switch matches := membersNamed(members, name); len(matches) {
+	case 1:
+		return matches[0], ""
+	case 0:
+		return "", fmt.Sprintf("I don't recognise %q in this room. Mention them, or give their display name or their full user ID, such as @alice:example.org.", name)
+	default:
+		return "", fmt.Sprintf("More than one person in this room goes by %q: %s. Mention the one you mean, or give their user ID.",
+			name, strings.Join(matches, ", "))
+	}
+}
+
+// membersNamed returns the user IDs of the members with a display name, or of the ones with it as the name in their
+// user ID when nobody has it as their display name. Neither case nor an @ in front matters.
+func membersNamed(members []db.RoomMember, name string) []string {
+	plain := func(s string) string {
+		return strings.ToLower(strings.TrimPrefix(strings.Join(strings.Fields(s), " "), "@"))
+	}
+	var byDisplayName, byLocalpart []string
+	for _, member := range members {
+		if member.DisplayName != nil && plain(*member.DisplayName) == plain(name) {
+			byDisplayName = append(byDisplayName, member.UserID)
+		}
+		if plain(id.UserID(member.UserID).Localpart()) == plain(name) {
+			byLocalpart = append(byLocalpart, member.UserID)
+		}
+	}
+	if len(byDisplayName) > 0 {
+		return byDisplayName
+	}
+	return byLocalpart
 }
 
 // writeTotals writes someone's text messages in a room since counting began

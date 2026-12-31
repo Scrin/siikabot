@@ -2,11 +2,13 @@ package stats
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Scrin/siikabot/db"
 	"github.com/Scrin/siikabot/testutil/dbtest"
+	"maunium.net/go/mautrix/event"
 )
 
 func TestMain(m *testing.M) {
@@ -58,5 +60,56 @@ func TestThisYear(t *testing.T) {
 		if got := thisYear(ctx, "!room:x", "@alice:x", date(today)); got != want {
 			t.Errorf("on %s = %q, want %q", today, got, want)
 		}
+	}
+}
+
+// Someone can be named by a mention, by their user ID or by their name in the room, and an answer says when it
+// isn't clear who is meant
+func TestTarget(t *testing.T) {
+	dbtest.Use(t)
+	ctx := context.Background()
+	for userID, name := range map[string]string{
+		"@juho:x": "Juho_", "@alice:x": "Alice  in Wonderland", "@sam:x": "Sam", "@sam2:x": "sam", "@at:x": "@home", "@nameless:x": "",
+		"@bob:x": "alice", "@invited:x": "Ivy",
+	} {
+		member := db.RoomMember{RoomID: "!room:x", UserID: userID, Membership: event.MembershipJoin, Since: time.Now()}
+		if name != "" {
+			member.DisplayName = &name
+		}
+		if name == "Ivy" {
+			member.Membership = event.MembershipInvite
+		}
+		if err := db.SetRoomMembership(ctx, member); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const pill = `!stats <a href="https://matrix.to/#/@juho:x">Juho_</a>`
+
+	for _, tt := range []struct{ name, msg, formatted, want, problem string }{
+		{"nobody", "!stats", "", "@me:x", ""},
+		{"nobody, with a space", "!stats ", "", "@me:x", ""},
+		{"a user ID", "!stats @gone:example.org", "", "@gone:example.org", ""},
+		{"a user ID and more", "!stats @gone:example.org please", "", "@gone:example.org", ""},
+		{"a mention", "!stats Juho_", pill, "@juho:x", ""},
+		{"a mention by another name", "!stats whoever", pill, "@juho:x", ""},
+		{"a display name", "!stats Juho_", "", "@juho:x", ""},
+		{"with an @ and in another case", "!stats @juho_", "", "@juho:x", ""},
+		{"a name of many words", "!stats alice in wonderland", "", "@alice:x", ""},
+		{"a name with an @ of its own", "!stats home", "", "@at:x", ""},
+		{"the name in a user ID", "!stats nameless", "", "@nameless:x", ""},
+		{"a display name before a user ID's", "!stats alice", "", "@bob:x", ""},
+		{"a name of two", "!stats Sam", "", "", `More than one person in this room goes by "Sam": @sam2:x, @sam:x.`},
+		{"a stranger", "!stats @Nobody", "", "", `I don't recognise "@Nobody" in this room.`},
+		{"part of a name", "!stats Juh", "", "", `I don't recognise "Juh" in this room.`},
+		{"someone only invited", "!stats Ivy", "", "", `I don't recognise "Ivy" in this room.`},
+	} {
+		got, problem := target(ctx, "!room:x", "@me:x", tt.msg, tt.formatted)
+		if got != tt.want || !strings.HasPrefix(problem, tt.problem) || (tt.problem == "") != (problem == "") {
+			t.Errorf("%s: target() = %q, %q, want %q, %q", tt.name, got, problem, tt.want, tt.problem)
+		}
+	}
+	// In another room the same name is nobody's
+	if got, problem := target(ctx, "!other:x", "@me:x", "!stats Juho_", ""); got != "" || problem == "" {
+		t.Errorf("in another room = %q, %q", got, problem)
 	}
 }

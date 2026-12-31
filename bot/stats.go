@@ -19,11 +19,11 @@ import (
 // countDetails counts a message, a sticker or a reaction in the statistics by person and day, and a
 // text message in the room's by the hour. Only counts are kept of it. The bot's own don't count. It
 // counts on the day of the given time, when the event arrived.
-func countDetails(ctx context.Context, evt *event.Event, attrs []attribute.KeyValue, arrived time.Time) {
+func countDetails(ctx context.Context, evt *event.Event, attrs []attribute.KeyValue, arrived time.Time) <-chan struct{} {
 	sender := evt.Sender.String()
 	counts := statCounts(evt)
 	if sender == config.UserID || counts == (db.StatCounts{}) {
-		return
+		return nil
 	}
 	roomID := evt.RoomID.String()
 	// Worked out here in the sync loop, where messages come in their order
@@ -31,7 +31,7 @@ func countDetails(ctx context.Context, evt *event.Event, attrs []attribute.KeyVa
 		counts.ConversationStarts = 1
 	}
 
-	traced(ctx, "stats.details", attrs, func(ctx context.Context) {
+	return traced(ctx, "stats.details", attrs, func(ctx context.Context) {
 		// Failures are already logged, and one count going missing is no reason to skip the others
 		_ = db.AddPersonStats(ctx, roomID, sender, arrived, counts)
 		if counts.Messages > 0 {
@@ -60,6 +60,27 @@ func countDetails(ctx context.Context, evt *event.Event, attrs []attribute.KeyVa
 			_ = db.AddBotReaction(ctx, roomID, arrived)
 		}
 	})
+}
+
+// countTimeout is how long an answer about the statistics waits for the message that asked for it to be counted
+const countTimeout = 5 * time.Second
+
+// waitUntilCounted waits until the counting of a message is done, so that an answer about the statistics has the
+// message in it. It gives up after countTimeout: an answer short of one message is better than none.
+func waitUntilCounted(ctx context.Context, counting ...<-chan struct{}) {
+	ctx, cancel := context.WithTimeout(ctx, countTimeout)
+	defer cancel()
+	for _, done := range counting {
+		if done == nil {
+			// There was nothing to count
+			continue
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // conversationGap is how long a room has to have been quiet for the next message to start a conversation
