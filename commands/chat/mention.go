@@ -195,7 +195,7 @@ func HandleMention(ctx context.Context, trigger Trigger) {
 	prompt := buildInitialMessages(buildCtx, trigger, cfg)
 	messages, composition := prompt.messages, prompt.composition
 	stats.turnImages, stats.historyImages, stats.imageDuration = prompt.turnImages, prompt.historyImages, prompt.imageTime
-	stats.roomMemories, stats.userMemories = prompt.roomMemories, prompt.userMemories
+	stats.roomMemories, stats.userMemories, stats.noticedMemories = prompt.roomMemories, prompt.userMemories, prompt.noticedMemories
 	buildSpan.SetAttributes(
 		attribute.Int("siikabot.chat.message_count", len(messages)),
 		attribute.Int("siikabot.chat.history_tokens", composition.history),
@@ -210,6 +210,7 @@ func HandleMention(ctx context.Context, trigger Trigger) {
 		attribute.Int("siikabot.chat.unseen_before", trigger.UnseenBefore),
 		attribute.Int("siikabot.chat.room_memory_count", prompt.roomMemories),
 		attribute.Int("siikabot.chat.user_memory_count", prompt.userMemories),
+		attribute.Int("siikabot.chat.noticed_memory_count", prompt.noticedMemories),
 	)
 	buildSpan.End()
 
@@ -522,10 +523,12 @@ type turnPrompt struct {
 	// userTurn is the trigger as it is stored, once the turn gets that far
 	userTurn db.UserTurn
 	room     roomInfo
-	// roomMemories is how many of the bot's memories of the room the system prompt holds, and
-	// userMemories how many of the memories of the people in it
-	roomMemories int
-	userMemories int
+	// roomMemories is how many of the bot's memories of the room the system prompt holds, userMemories how
+	// many of the memories the people in it asked for, and noticedMemories how many it formed about them
+	// on its own
+	roomMemories    int
+	userMemories    int
+	noticedMemories int
 	// threadSeeded says the history begins with the turn the trigger's thread was started from
 	threadSeeded bool
 }
@@ -618,17 +621,19 @@ func buildInitialMessages(ctx context.Context, trigger Trigger, cfg db.ChatConfi
 	}
 	composition.current = estimateMessageTokens(messages[currentStart:]) + estimateImagesTokens(turnImages)
 
+	requested, noticed := bySource(memberMemories)
 	return turnPrompt{
-		messages:      messages,
-		composition:   composition,
-		turnImages:    len(turnImages),
-		roomMemories:  len(roomMemories),
-		userMemories:  len(memberMemories),
-		historyImages: historyImageCount,
-		imageTime:     refs.imageTime,
-		userTurn:      userTurn,
-		room:          room,
-		threadSeeded:  windowHasTurn(history, seed),
+		messages:        messages,
+		composition:     composition,
+		turnImages:      len(turnImages),
+		roomMemories:    len(roomMemories),
+		userMemories:    len(requested),
+		noticedMemories: len(noticed),
+		historyImages:   historyImageCount,
+		imageTime:       refs.imageTime,
+		userTurn:        userTurn,
+		room:            room,
+		threadSeeded:    windowHasTurn(history, seed),
 	}
 }
 
@@ -646,10 +651,11 @@ func roomMemoriesFor(ctx context.Context, room roomInfo) []db.RoomMemory {
 	return memories
 }
 
-// memberMemoriesFor returns what the people in the room a turn happens in asked the bot to remember
-// about themselves, whoever is speaking: in a group room, the memories each of its members saved in it,
-// and in a direct chat all of the other person's, wherever they saved them. A room that couldn't be
-// looked up has no members to ask for, and the turn goes ahead without them.
+// memberMemoriesFor returns the memories about the people in the room a turn happens in, whoever is
+// speaking, both what they asked the bot to remember and what it noticed about them: in a group room, the
+// memories of each of its members from that room, and in a direct chat all of the other person's, wherever
+// they are from. A room that couldn't be looked up has no members to ask for, and the turn goes ahead
+// without them.
 func memberMemoriesFor(ctx context.Context, room roomInfo) []db.UserMemory {
 	if !room.known {
 		return nil

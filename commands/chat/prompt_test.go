@@ -215,7 +215,7 @@ func TestSystemPromptHoldsTheMembersMemories(t *testing.T) {
 		"- [ID: 12] Answer her in Finnish.\n" +
 		"- [ID: 31] She is vegetarian.\n" +
 		"Bob (@bob:example.com):\n" +
-		"- [ID: 15] Prefers metric units.\n\n" + groupMemoryGuidance
+		"- [ID: 15] Prefers metric units.\n\n" + groupMemoryGuidance + "\n\n" + groupChangingGuidance
 	if !strings.HasSuffix(prompt, want) {
 		t.Errorf("the system prompt doesn't end with the members' memories:\n%s", prompt)
 	}
@@ -236,12 +236,46 @@ func TestSystemPromptHoldsTheMemoriesInADirectChat(t *testing.T) {
 	prompt := systemPrompt("Siikabot", testRoom("", alice, botSelf), nil, memories)
 
 	want := "## What Alice (@alice:example.com) asked you to remember\n" +
-		"- [ID: 12] Answer her in Finnish.\n\n" + directMemoryGuidance
+		"- [ID: 12] Answer her in Finnish.\n\n" + directMemoryGuidance + "\n\n" + directChangingGuidance
 	if !strings.HasSuffix(prompt, want) {
 		t.Errorf("the system prompt doesn't end with Alice's memories:\n%s", prompt)
 	}
 	if strings.Contains(prompt, "only that person") {
 		t.Error("a direct chat gets the guidance about other people")
+	}
+}
+
+// What the bot noticed about people on its own comes before what they asked it to remember, which can change
+// in the middle of a conversation. Both keep their IDs, and the rule that only their person can have them
+// changed comes once, after both.
+func TestSystemPromptHoldsWhatTheBotNoticed(t *testing.T) {
+	asked := db.UserMemory{ID: 12, UserID: alice.UserID, Source: db.MemoryRequested, Memory: "Answer in Finnish."}
+	cold := db.UserMemory{ID: 41, UserID: alice.UserID, Source: db.MemoryNoticed, Memory: "Finds the default tone cold: answer in a friendlier way."}
+	long := db.UserMemory{ID: 44, UserID: bob.UserID, Source: db.MemoryNoticed, Memory: "Prefers short answers without jargon."}
+	group, dm := testRoom("EVE corp", alice, bob, botSelf), testRoom("", alice, botSelf)
+
+	noticed := "## What you've noticed about people here\n" +
+		"Alice (@alice:example.com):\n" +
+		"- [ID: 41] Finds the default tone cold: answer in a friendlier way.\n" +
+		"Bob (@bob:example.com):\n" +
+		"- [ID: 44] Prefers short answers without jargon.\n\n" + groupNoticedGuidance
+	requested := "## What people here asked you to remember\n" +
+		"Alice (@alice:example.com):\n" +
+		"- [ID: 12] Answer in Finnish.\n\n" + groupMemoryGuidance
+	for name, test := range map[string]struct {
+		room     roomInfo
+		memories []db.UserMemory
+		want     string
+	}{
+		"both in a group room":    {group, []db.UserMemory{cold, asked, long}, noticed + "\n\n" + requested + "\n\n" + groupChangingGuidance},
+		"noticed in a group room": {group, []db.UserMemory{cold, long}, noticed + "\n\n" + groupChangingGuidance},
+		"noticed in a direct chat": {dm, []db.UserMemory{cold}, "## What you've noticed about Alice (@alice:example.com)\n" +
+			"- [ID: 41] Finds the default tone cold: answer in a friendlier way.\n\n" + directNoticedGuidance + "\n\n" + directChangingGuidance},
+	} {
+		prompt, without := systemPrompt("Siikabot", test.room, nil, test.memories), systemPrompt("Siikabot", test.room, nil, nil)
+		if prompt != without+"\n\n"+test.want {
+			t.Errorf("%s: the system prompt ends with\n%s\nwant\n%s", name, strings.TrimPrefix(prompt, without), test.want)
+		}
 	}
 }
 
