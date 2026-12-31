@@ -78,10 +78,14 @@ type ReflectResponse struct {
 	Failed                 bool   `json:"failed"`
 	ConversationCount      int    `json:"conversation_count"`
 	ShownConversationCount int    `json:"shown_conversation_count"`
-	Added                  int    `json:"added"`
-	Updated                int    `json:"updated"`
-	Deleted                int    `json:"deleted"`
-	Rejected               int    `json:"rejected"`
+	// Added, Updated and Deleted are the changes made to the bot's memories of the room
+	Added   int `json:"added"`
+	Updated int `json:"updated"`
+	Deleted int `json:"deleted"`
+	// PeopleChanged is how many people had something changed of what the bot has noticed about them. Who they
+	// are and what it is are only for them to see.
+	PeopleChanged int `json:"people_changed"`
+	Rejected      int `json:"rejected"`
 	// TraceID is the pass's trace, empty without tracing
 	TraceID string `json:"trace_id"`
 }
@@ -125,7 +129,7 @@ func RoomMemoriesHandler(c *gin.Context) {
 
 // roomMemoryEntries lists each room the bot remembers things about or has been thinking back over, with
 // its memories, its name and how it stands with the passes. Direct chats, which the bot keeps no
-// memories of, are left out. The room with the most recent activity, of its memories, its passes or its
+// memories of apart from those of the person in them, are left out. The room with the most recent activity, of its memories, its passes or its
 // conversations, comes first.
 func roomMemoryEntries(memories []db.RoomMemory, states []db.RoomMemoryState,
 	schedule func(db.RoomMemoryState) chat.ReflectionSchedule, roomName func(string) string,
@@ -233,6 +237,7 @@ func reflectResponse(result chat.ReflectionResult) ReflectResponse {
 		Added:                  result.Added,
 		Updated:                result.Updated,
 		Deleted:                result.Deleted,
+		PeopleChanged:          result.PeopleChanged,
 		Rejected:               result.Rejected,
 		TraceID:                result.TraceID,
 	}

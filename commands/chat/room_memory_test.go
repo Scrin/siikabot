@@ -186,14 +186,17 @@ func TestReflectionPrompt(t *testing.T) {
 	prompt := reflectionPrompt("Siikabot", room, []db.RoomMemory{
 		{ID: 14, Memory: "People here ask for answers in Finnish."},
 		{ID: 15, Memory: "Several people here play EVE Online."},
-	})
+	}, []passPerson{{userID: alice.UserID, name: "Alice", noticed: []db.UserMemory{noticedMemory(41, alice, "!room:example.com", "Prefers short answers.")}}})
 
 	for _, want := range []string{
 		"You are Siikabot (@siikabot:example.com)",
 		`the group room "EVE corp"`,
-		"Never keep a memory about one person",
-		reflectionTool.Function.Name,
-		"Keep at most 20",
+		"What is about one person goes in your memories of that person, never here",
+		"## What to remember about people",
+		"with the others here listening",
+		"Change your memories of the room with update_room_memories, and your memories of a person with update_people_memories.",
+		"Keep at most 20 of the room, each under 300 characters, and at most 10 of each person, each under 200 characters",
+		"## Your memories of the people you talked with\nAlice (@alice:example.com)\n- [ID: 41, last revised 2026-11-13] Prefers short answers.",
 		"## Your memories of this room now\n- [ID: 14] People here ask for answers in Finnish.\n- [ID: 15] Several people here play EVE Online.",
 	} {
 		if !strings.Contains(prompt, want) {
@@ -201,9 +204,9 @@ func TestReflectionPrompt(t *testing.T) {
 		}
 	}
 
-	if prompt := reflectionPrompt("Siikabot", testRoom("", alice, bob, botSelf), nil); !strings.HasSuffix(prompt, "None yet.") ||
-		!strings.Contains(prompt, "in a group room,") {
-		t.Errorf("the prompt of an unnamed room without memories:\n%s", prompt)
+	if prompt := reflectionPrompt("Siikabot", testRoom("", alice, bob, botSelf), nil, nil); !strings.HasSuffix(prompt, "None yet.") ||
+		!strings.Contains(prompt, "in a group room,") || strings.Contains(prompt, peopleTool.Function.Name) {
+		t.Errorf("the prompt of an unnamed room without memories, or anyone to remember things about:\n%s", prompt)
 	}
 }
 
@@ -312,7 +315,7 @@ func TestMemoryChangesThatCantBeRead(t *testing.T) {
 	}
 
 	other := []llm.ToolCall{{ID: "call_1", Type: "function", Function: llm.ToolFunction{Name: "memory", Arguments: "{}"}}}
-	if _, err := memoryChanges(other, nil); err == nil {
+	if _, err := callsByTool(other, []llm.ToolDefinition{reflectionTool, peopleTool}); err == nil {
 		t.Error("a call of another tool was read as changes")
 	}
 }

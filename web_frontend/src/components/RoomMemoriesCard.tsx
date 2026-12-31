@@ -58,6 +58,7 @@ export function RoomMemoriesCard() {
       <p className="text-xs text-slate-500">
         What the bot has come to remember about each group room on its own. It uses them only in
         that room, revises them after conversations there, and doesn't mention them unless asked.
+        What it notices about each person there is shown only to them.
       </p>
 
       {rooms.length === 0 ? (
@@ -230,7 +231,6 @@ const OUTCOME_LABELS: Record<string, string> = {
   changed: 'changed the memories',
   unchanged: 'no changes',
   nothing_new: 'nothing new',
-  direct_chat: 'a direct chat, which gets no memories',
   one_to_one: 'only conversations from before others joined',
   room_unknown: "the room couldn't be looked up",
   history_unavailable: "the chat history couldn't be read",
@@ -325,6 +325,8 @@ function describeReflection(result: ReflectResponse): string {
     result.added > 0 && `${result.added} added`,
     result.updated > 0 && `${result.updated} updated`,
     result.deleted > 0 && `${result.deleted} deleted`,
+    result.people_changed > 0 &&
+      `changed what it noticed about ${result.people_changed} ${result.people_changed === 1 ? 'person' : 'people'}`,
     result.rejected > 0 && `${result.rejected} rejected`,
   ].filter(Boolean)
   const conversations = `${result.conversation_count} ${result.conversation_count === 1 ? 'conversation' : 'conversations'}`

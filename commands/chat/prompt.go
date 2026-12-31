@@ -22,8 +22,15 @@ const maxListedMembers = 25
 // is a separate round trip carrying the whole conversation, so three facts fetched one at a time
 // cost three of them where one would do. Both supported providers can emit several tool calls in
 // a single turn, and they are executed in parallel.
-const styleInstructions = "Keep your responses concise and helpful. You must be cold and direct: no yapping/rambling, " +
-	"no emojis and no warmth, unless the user has requested it. Use markdown formatting in your responses. " +
+//
+// Being cold and direct is only the default. People differ in how they like to be answered, and what they
+// say, what they asked the bot to remember and what it noticed about them all go before it, for each of
+// them separately, although the answers to everyone else are in the same history.
+const styleInstructions = "Keep your responses concise and helpful. By default, be cold and direct: no " +
+	"yapping/rambling, no emojis and no warmth. When the person you're answering wants it otherwise, answer them " +
+	"their way: go by what they say or show in the conversation, then by what you remember of them, then by what you " +
+	"remember of the room. This goes for each person separately: how you answered someone else doesn't set how you " +
+	"answer them. Use markdown formatting in your responses. " +
 	"When you need several independent pieces of information, request all of the tool calls " +
 	"together in one turn rather than one at a time. Work out arithmetic, dates, conversions and other exact " +
 	"figures with the calculate tool rather than in your head, and check versions, advisories and end-of-life dates " +
@@ -302,7 +309,12 @@ func memoryList(room roomInfo, memories []db.UserMemory) string {
 
 // memoryLine is a memory as the model sees it: a single line, with its ID
 func memoryLine(memory db.UserMemory) string {
-	return fmt.Sprintf("- [ID: %d] %s\n", memory.ID, strings.Join(strings.Fields(memory.Memory), " "))
+	return fmt.Sprintf("- [ID: %d] %s\n", memory.ID, oneLine(memory.Memory))
+}
+
+// oneLine puts text on a single line, so that what someone had remembered can't pass for anything around it
+func oneLine(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }
 
 // memberDisplayName is the cleaned display name of a member of the room, empty if they have none or

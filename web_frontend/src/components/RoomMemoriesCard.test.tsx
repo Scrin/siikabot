@@ -123,6 +123,7 @@ function reflection(overrides: Partial<ReflectResponse> = {}): ReflectResponse {
     added: 1,
     updated: 0,
     deleted: 0,
+    people_changed: 0,
     rejected: 0,
     trace_id: trace,
     ...overrides,
@@ -292,6 +293,19 @@ describe('RoomMemoriesCard', () => {
         )
       ).toBeInTheDocument()
       expect(screen.getByTitle('cccccccc33333333')).toBeInTheDocument()
+    })
+
+    it('should say about how many people the pass changed what it noticed, without who they are', () => {
+      mockRooms([eveCorp])
+      mockMutations({
+        reflect: { isSuccess: true, data: reflection({ added: 0, people_changed: 2 }) },
+      })
+
+      render(<RoomMemoriesCard />)
+      expect(
+        screen.getByText('Thought back over 4 conversations: changed what it noticed about 2 people')
+      ).toBeInTheDocument()
+      expect(screen.getByText(/shown only to them/)).toBeInTheDocument()
     })
 
     it('should say when the pass changed nothing', () => {

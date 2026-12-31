@@ -185,6 +185,29 @@ func TestProvenanceTravelsInTheContext(t *testing.T) {
 	}
 }
 
+// What the bot keeps in front of the model for good mustn't hold an address, while names that only look like
+// one are fine
+func TestHoldsAddress(t *testing.T) {
+	for text, want := range map[string]bool{
+		"Prefers short answers without jargon.":              false,
+		"Works with Node.js and Vue.js, e.g. for dashboards": false,
+		"Runs version 1.2.3 at 12:30, i.e. half past noon":   false,
+		"Asked at 12:30:15 for C++ and f(x)::y":              false,
+		"Reads example.com every morning":                    true,
+		"Reads https://intranet/wiki":                        true,
+		"Has a page at someone.github.io":                    true,
+		"Is alice@example.com":                               true,
+		"Is @alice:example.com":                              true,
+		"Is @alice:matrix":                                   true,
+		"Runs a server at 192.0.2.7":                         true,
+		"Runs a server at 2001:db8::7":                       true,
+	} {
+		if got := HoldsAddress(text); got != want {
+			t.Errorf("HoldsAddress(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
 func TestTrimTrailing(t *testing.T) {
 	for candidate, want := range map[string]string{
 		"https://example.com/a.":                  "https://example.com/a",

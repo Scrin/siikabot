@@ -660,26 +660,28 @@ func memberMemoriesFor(ctx context.Context, room roomInfo) []db.UserMemory {
 	if !room.known {
 		return nil
 	}
-
-	var memories []db.UserMemory
-	var err error
-	if room.isDM() {
-		other, _ := room.otherMember()
-		memories, err = db.GetMemoriesIn(ctx, other.UserID, room.memoryView())
-	} else {
-		people := make([]string, 0, len(room.Members))
-		for _, member := range room.Members {
-			if member.UserID != config.UserID {
-				people = append(people, member.UserID)
-			}
-		}
-		memories, err = db.GetRoomMembersMemories(ctx, room.id, people)
-	}
+	memories, err := loadMemberMemories(ctx, room)
 	if err != nil {
 		// Already logged. Continue without memories.
 		return nil
 	}
 	return memories
+}
+
+// loadMemberMemories reads the memories memberMemoriesFor returns, for a turn and for a pass, which can't go
+// ahead without them
+func loadMemberMemories(ctx context.Context, room roomInfo) ([]db.UserMemory, error) {
+	if room.isDM() {
+		other, _ := room.otherMember()
+		return db.GetMemoriesIn(ctx, other.UserID, room.memoryView())
+	}
+	people := make([]string, 0, len(room.Members))
+	for _, member := range room.Members {
+		if member.UserID != config.UserID {
+			people = append(people, member.UserID)
+		}
+	}
+	return db.GetRoomMembersMemories(ctx, room.id, people)
 }
 
 // processHistoryMessages processes the chat history and adds it to the messages array.

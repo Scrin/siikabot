@@ -283,7 +283,8 @@ var settings = []setting{
 		group:   roomMemoryGroup,
 		summary: "how long a room has to be quiet before the bot thinks back over it",
 		help: "How long a room has to be quiet after a chat turn before the bot thinks back over its new " +
-			"conversations there and updates its memories of the room. A longer delay gathers more conversation " +
+			"conversations there and updates its memories of the room and of the people it talked with. In a direct " +
+			"chat, it remembers things only about the person in it. A longer delay gathers more conversation " +
 			"into each pass, which costs less. It's also how long a message has to stay up before the bot can " +
 			"remember it: a message deleted sooner never reaches a pass, while one deleted later stays in what " +
 			"the bot remembers. off stops new passes, and the memories the bot already has are still used.",

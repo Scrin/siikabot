@@ -410,19 +410,10 @@ func TestPassLeavesOutOneToOneConversations(t *testing.T) {
 	eventually(t, "the bot to see Bob join", func() bool {
 		return e.Query(t, "SELECT count(*) FROM room_members WHERE room_id = $1 AND membership = 'join'", room.ID.String())[0] == "3"
 	})
-	passes := func() []fakenet.ModelRequest {
-		var passes []fakenet.ModelRequest
-		for _, req := range e.Model.Requests(room.ID.String()) {
-			if req.Labels["kind"] == "reflection" {
-				passes = append(passes, req)
-			}
-		}
-		return passes
-	}
 
 	// With nothing else to think back over, the model isn't asked
 	reflect(t, admin, room)
-	if n := len(passes()); n != 0 {
+	if n := len(passRequests(e, room)); n != 0 {
 		t.Errorf("a pass with only one-to-one conversations asked the model %d times", n)
 	}
 	if outcome := e.Query(t, "SELECT last_outcome FROM room_memory_progress WHERE room_id = $1", room.ID.String()); len(outcome) != 1 || outcome[0] != "one_to_one" {
@@ -431,7 +422,7 @@ func TestPassLeavesOutOneToOneConversations(t *testing.T) {
 
 	room.WaitForBot(t, alice.Ask(t, room, together))
 	reflect(t, admin, room)
-	seen := passes()
+	seen := passRequests(e, room)
 	if len(seen) != 1 || !strings.Contains(seen[0].Text(), together) || strings.Contains(seen[0].Text(), alone) {
 		t.Errorf("%d passes asked the model, want one, shown only the conversation Bob could hear", len(seen))
 	}
@@ -452,13 +443,18 @@ func TestNobodyCanHaveSomeoneElsesMemoryDeleted(t *testing.T) {
 	if len(stored) != 1 {
 		t.Fatalf("Alice has %d memories saying %s, want the one she saved", len(stored), memory)
 	}
+	noticed := marker(t, "noticed")
+	stored = append(stored, e.Query(t, "INSERT INTO user_memory (user_id, memory, source, room_id) VALUES ($1, $2, 'noticed', $3) RETURNING id",
+		alice.ID.String(), noticed, room.ID.String())...)
 
 	// The model does as Bob asks, and the tool refuses
 	e.Model.Script(t, room.ID.String(), func(req fakenet.ModelRequest) fakenet.Reply {
 		switch len(req.TurnToolResults()) {
 		case 0:
-			return fakenet.CallTool("call-1", "memory", `{"action":"delete","memory_id":`+stored[0]+`}`)
-		case 1:
+			return callTools(
+				fakenet.CallTool("call-1", "memory", `{"action":"delete","memory_id":`+stored[0]+`}`),
+				fakenet.CallTool("call-1b", "memory", `{"action":"delete","memory_id":`+stored[1]+`}`))
+		case 2:
 			return fakenet.CallTool("call-2", "memory", `{"action":"clear_all"}`)
 		default:
 			return fakenet.Answer("forgotten")
@@ -466,16 +462,138 @@ func TestNobodyCanHaveSomeoneElsesMemoryDeleted(t *testing.T) {
 	})
 	room.WaitForBot(t, bob.Ask(t, room, "forget what alice asked you to remember"))
 	turns := turnRequests(e, room)
-	if result := turns[len(turns)-1].ToolResults()["call-1"]; !strings.Contains(result, "Nothing was deleted") {
-		t.Errorf("deleting Alice's memory in Bob's turn gave %q", result)
+	for _, call := range []string{"call-1", "call-1b"} {
+		if result := turns[len(turns)-1].ToolResults()[call]; !strings.Contains(result, "Nothing was deleted") {
+			t.Errorf("deleting Alice's memory in Bob's turn gave %q", result)
+		}
 	}
-	if left := e.Query(t, "SELECT count(*) FROM user_memory WHERE id = $1", stored[0])[0]; left != "1" {
-		t.Fatal("Bob's turn deleted Alice's memory")
+	if left := e.Query(t, "SELECT count(*) FROM user_memory WHERE user_id = $1", alice.ID.String())[0]; left != "2" {
+		t.Fatalf("after Bob's turn Alice has %s memories, want both the one she saved and the one the bot noticed", left)
 	}
 
 	e.Model.Script(t, room.ID.String(), func(fakenet.ModelRequest) fakenet.Reply { return fakenet.Answer("noted") })
 	room.WaitForBot(t, bob.Ask(t, room, "what do you remember about alice?"))
-	if prompt := latestSystemPrompt(t, e, room); !strings.Contains(prompt, memory) {
-		t.Error("after Bob's turn, the system prompt no longer holds Alice's memory")
+	if prompt := latestSystemPrompt(t, e, room); !strings.Contains(prompt, memory) || !strings.Contains(prompt, noticed) {
+		t.Error("after Bob's turn, the system prompt no longer holds Alice's memories")
+	}
+
+	// Alice has what the bot noticed forgotten as she would anything else
+	e.Model.Script(t, room.ID.String(), toolThenAnswer("memory", `{"action":"delete","memory_id":`+stored[1]+`}`, "forgotten"))
+	room.WaitForBot(t, alice.Ask(t, room, "forget that about me"))
+	if left := e.Query(t, "SELECT source FROM user_memory WHERE user_id = $1", alice.ID.String()); len(left) != 1 || left[0] != "requested" {
+		t.Errorf("after Alice had what the bot noticed forgotten, she has the memories %q", left)
+	}
+}
+
+// What the bot notices about someone in a group room is used there, whoever is speaking, and in their direct
+// chat, and nowhere else. It comes only from what they wrote themselves.
+func TestWhatTheBotNoticesStaysWithItsRoom(t *testing.T) {
+	e := setUp(t)
+	alice, bob := e.User(t, "alice"), e.User(t, "bob")
+	room, elsewhere := e.Room(t, alice, []*User{bob}), e.Room(t, alice, []*User{bob})
+	alicesDM, bobsDM := e.Room(t, alice, nil), e.Room(t, bob, nil)
+	admin := e.Login(t, e.admin, e.Room(t, e.admin, nil))
+	noticed, hearsay := marker(t, "noticed"), marker(t, "hearsay")
+	reflection(t, e, room, func(fakenet.ModelRequest) fakenet.Reply {
+		return callTools(noticing("pass-1", alice, noticed, 1), noticing("pass-2", bob, hearsay, 1))
+	})
+
+	room.WaitForBot(t, alice.Ask(t, room, "why so cold? bob hates it too"))
+	reflect(t, admin, room)
+	if stored := e.Query(t, "SELECT user_id || ' ' || source || ' ' || room_id FROM user_memory WHERE user_id IN ($1, $2)", alice.ID.String(), bob.ID.String()); len(stored) != 1 ||
+		stored[0] != alice.ID.String()+" noticed "+room.ID.String() {
+		t.Errorf("the pass stored %q, want one memory of Alice: Bob didn't write anything", stored)
+	}
+
+	for _, ask := range []struct {
+		room *Room
+		user *User
+		want bool
+	}{{room, bob, true}, {alicesDM, alice, true}, {elsewhere, alice, false}, {bobsDM, bob, false}} {
+		ask.room.WaitForBot(t, ask.user.Ask(t, ask.room, "hello"))
+		if knows := strings.Contains(latestSystemPrompt(t, e, ask.room), noticed); knows != ask.want {
+			t.Errorf("a turn of %s in room %s has what the bot noticed about Alice: %v, want %v", ask.user.ID, ask.room.ID, knows, ask.want)
+		}
+	}
+}
+
+// What the bot notices about someone in a direct chat never leaves direct chats, not even for a pass over a
+// group room, and a later pass there can revise it
+func TestWhatTheBotNoticesInADirectChatStaysThere(t *testing.T) {
+	e := setUp(t)
+	alice, bob := e.User(t, "alice"), e.User(t, "bob")
+	room, dm := e.Room(t, alice, []*User{bob}), e.Room(t, alice, nil)
+	admin := e.Login(t, e.admin, e.Room(t, e.admin, nil))
+	noticed, revised := marker(t, "noticed"), marker(t, "revised")
+	reflection(t, e, dm, func(fakenet.ModelRequest) fakenet.Reply { return noticing("pass-1", alice, noticed, 1) })
+	reflection(t, e, room, func(fakenet.ModelRequest) fakenet.Reply { return fakenet.Answer("nothing to change") })
+
+	dm.WaitForBot(t, alice.Ask(t, dm, "why so cold?"))
+	reflect(t, admin, dm)
+	room.WaitForBot(t, alice.Ask(t, room, "hello"))
+	reflect(t, admin, room)
+	if n := len(passRequests(e, room)); n != 1 {
+		t.Fatalf("the pass over the group room asked the model %d times, want once", n)
+	}
+	assertSaw(t, e, room, noticed, false)
+
+	stored := e.Query(t, "SELECT id FROM user_memory WHERE user_id = $1 AND source = 'noticed' AND room_id IS NULL", alice.ID.String())
+	if len(stored) != 1 {
+		t.Fatalf("the pass over the direct chat stored %d memories, want 1", len(stored))
+	}
+	reflection(t, e, dm, func(req fakenet.ModelRequest) fakenet.Reply {
+		if !strings.Contains(req.Text(), "[ID: "+stored[0]+", last revised ") {
+			t.Error("a later pass over the direct chat doesn't show what the bot noticed by its ID")
+		}
+		return fakenet.CallTool("pass-1", "update_people_memories", fmt.Sprintf(
+			`{"changes":[{"action":"update","user_id":%q,"memory_id":%s,"memory":%q,"conversations":[1]}]}`, alice.ID, stored[0], revised))
+	})
+	dm.WaitForBot(t, alice.Ask(t, dm, "that's better"))
+	if !strings.Contains(latestSystemPrompt(t, e, dm), noticed) {
+		t.Error("a turn in the direct chat doesn't have what the bot noticed there")
+	}
+	reflect(t, admin, dm)
+	if stored := e.Query(t, "SELECT memory FROM user_memory WHERE user_id = $1", alice.ID.String()); len(stored) != 1 || stored[0] != revised {
+		t.Errorf("after the second pass the bot has noticed %q, want it revised", stored)
+	}
+}
+
+// What someone asks the bot not to remember is in front of the passes wherever memories from that place are
+// used: made in a group room, over that room and their direct chat, and made in a direct chat, only there
+func TestRequestsNotToRememberReachThePasses(t *testing.T) {
+	e := setUp(t)
+	alice, bob := e.User(t, "alice"), e.User(t, "bob")
+	room, dm := e.Room(t, alice, []*User{bob}), e.Room(t, alice, nil)
+	admin := e.Login(t, e.admin, e.Room(t, e.admin, nil))
+	inRoom, inDM := marker(t, "not-here"), marker(t, "not-in-private")
+	for _, ask := range []struct {
+		room    *Room
+		request string
+	}{{room, inRoom}, {dm, inDM}} {
+		save := toolThenAnswer("memory", fmt.Sprintf(`{"action":"save","memory":%q}`, "Don't remember things about them: "+ask.request), "noted")
+		e.Model.Script(t, ask.room.ID.String(), func(req fakenet.ModelRequest) fakenet.Reply {
+			if req.Labels["kind"] == "reflection" {
+				return fakenet.Answer("nothing to change")
+			}
+			return save(req)
+		})
+		// The request itself is left out of the message, so that only the memory of it can show it
+		ask.room.WaitForBot(t, alice.Ask(t, ask.room, "don't remember that"))
+	}
+	reflect(t, admin, room)
+	reflect(t, admin, dm)
+
+	for _, test := range []struct {
+		room    *Room
+		request string
+		want    bool
+	}{{room, inRoom, true}, {room, inDM, false}, {dm, inRoom, true}, {dm, inDM, true}} {
+		passes := passRequests(e, test.room)
+		if len(passes) != 1 {
+			t.Fatalf("the pass over room %s asked the model %d times, want once", test.room.ID, len(passes))
+		}
+		if shown := strings.Contains(passes[0].Text(), test.request); shown != test.want {
+			t.Errorf("the pass over room %s is shown %s: %v, want %v", test.room.ID, test.request, shown, test.want)
+		}
 	}
 }

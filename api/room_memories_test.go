@@ -106,14 +106,14 @@ func TestRoomMemoryEntriesWithoutRooms(t *testing.T) {
 
 func TestReflectResponse(t *testing.T) {
 	response := reflectResponse(chat.ReflectionResult{
-		Outcome: "changed", Conversations: 4, Shown: 3, Added: 1, Updated: 2, Rejected: 1, TraceID: "abc",
+		Outcome: "changed", Conversations: 4, Shown: 3, Added: 1, Updated: 2, PeopleChanged: 2, Rejected: 1, TraceID: "abc",
 	})
 	encoded, err := json.Marshal(response)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := `{"outcome":"changed","skipped":false,"failed":false,"conversation_count":4,"shown_conversation_count":3,` +
-		`"added":1,"updated":2,"deleted":0,"rejected":1,"trace_id":"abc"}`
+		`"added":1,"updated":2,"deleted":0,"people_changed":2,"rejected":1,"trace_id":"abc"}`
 	if string(encoded) != want {
 		t.Errorf("the response encodes as\n%s\nwant\n%s", encoded, want)
 	}

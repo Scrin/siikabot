@@ -12,6 +12,7 @@ export const reflect: ReflectResponse = {
   "added": 1,
   "updated": 0,
   "deleted": 0,
+  "people_changed": 1,
   "rejected": 0,
   "trace_id": ""
 }

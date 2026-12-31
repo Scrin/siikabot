@@ -48,12 +48,14 @@ func newDashboardWorld(t *testing.T, e *environment, admin *Dashboard) *dashboar
 
 	w.room.WaitForBotMessage(t, w.alice.Say(t, w.room, "!remind 1h "+w.reminder), bodyContains(w.reminder))
 
-	// A memory in each room, a turn that fails, and a pass that forms a memory of the group room
+	// A memory in each room, a turn that fails, and a pass that forms a memory of the group room and one of Alice
 	e.Model.Script(t, w.room.ID.String(), func(req fakenet.ModelRequest) fakenet.Reply {
 		switch {
 		case req.Labels["kind"] == "reflection":
-			return fakenet.CallTool("pass-1", "update_room_memories",
-				fmt.Sprintf(`{"changes":[{"action":"add","memory":"The room talks about %s"}]}`, w.roomMemory))
+			return callTools(
+				fakenet.CallTool("pass-1", "update_room_memories",
+					fmt.Sprintf(`{"changes":[{"action":"add","memory":"The room talks about %s"}]}`, w.roomMemory)),
+				noticing("pass-2", w.alice, w.noticed, 1))
 		case len(req.TurnToolResults()) > 0:
 			return fakenet.Answer("saved")
 		case strings.Contains(req.LastUserText(), "fail now"):
@@ -69,9 +71,6 @@ func newDashboardWorld(t *testing.T, e *environment, admin *Dashboard) *dashboar
 	if code := admin.Call(t, http.MethodPost, "/api/admin/rooms/"+w.room.ID.String()+"/reflect", nil, &w.reflected); code != http.StatusOK {
 		t.Fatalf("asking for a pass gave %d", code)
 	}
-
-	e.Query(t, "INSERT INTO user_memory (user_id, memory, source, room_id) VALUES ($1, $2, 'noticed', $3) RETURNING id::text",
-		w.alice.ID.String(), w.noticed, w.room.ID.String())
 
 	// A webhook that has posted, and been renamed
 	token := randomString()

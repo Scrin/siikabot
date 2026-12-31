@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -267,6 +268,35 @@ func reflection(t *testing.T, e *environment, room *Room, script fakenet.Script)
 	})
 }
 
+// passRequests are the requests passes over a room made to the model
+func passRequests(e *environment, room *Room) []fakenet.ModelRequest {
+	var passes []fakenet.ModelRequest
+	for _, req := range e.Model.Requests(room.ID.String()) {
+		if req.Labels["kind"] == "reflection" {
+			passes = append(passes, req)
+		}
+	}
+	return passes
+}
+
+// noticing is a pass's reply that adds a memory about someone, based on the conversations with the given
+// numbers
+func noticing(id string, person *User, memory string, conversations ...int) fakenet.Reply {
+	arguments, _ := json.Marshal(map[string]any{"changes": []map[string]any{{
+		"action": "add", "user_id": person.ID.String(), "memory": "Has said " + memory, "conversations": conversations,
+	}}})
+	return fakenet.CallTool(id, "update_people_memories", string(arguments))
+}
+
+// callTools is a reply with the tool calls of several
+func callTools(replies ...fakenet.Reply) fakenet.Reply {
+	all := fakenet.Reply{FinishReason: "tool_calls"}
+	for _, reply := range replies {
+		all.ToolCalls = append(all.ToolCalls, reply.ToolCalls...)
+	}
+	return all
+}
+
 // A pass over a group room forms memories of it, which reach its turns and no other room's. The passes take one
 // room at a time, so these don't run in parallel.
 func TestRoomMemories(t *testing.T) {
@@ -299,16 +329,21 @@ func TestNoRoomMemoriesOfDirectChats(t *testing.T) {
 	alice := e.User(t, "alice")
 	dm := e.Room(t, alice, nil)
 	admin := e.Login(t, e.admin, e.Room(t, e.admin, nil))
-	reflection(t, e, dm, func(fakenet.ModelRequest) fakenet.Reply {
+	reflection(t, e, dm, func(req fakenet.ModelRequest) fakenet.Reply {
+		var tools []string
+		for _, tool := range req.Tools {
+			tools = append(tools, string(tool))
+		}
+		if len(tools) != 1 || !strings.Contains(tools[0], "update_people_memories") {
+			t.Errorf("a pass over a direct chat gets the tools %q, want only the one for memories of people", tools)
+		}
 		return fakenet.CallTool("pass-1", "update_room_memories", `{"changes":[{"action":"add","memory":"a note on Alice"}]}`)
 	})
 
 	dm.WaitForBot(t, alice.Ask(t, dm, "remember this"))
 	reflect(t, admin, dm)
-	for _, req := range e.Model.Requests(dm.ID.String()) {
-		if req.Labels["kind"] == "reflection" {
-			t.Error("a pass over a direct chat asked the model")
-		}
+	if n := len(passRequests(e, dm)); n != 1 {
+		t.Errorf("the pass over the direct chat asked the model %d times, want once", n)
 	}
 	if stored := e.Query(t, "SELECT count(*) FROM room_memory WHERE room_id = $1", dm.ID.String()); stored[0] != "0" {
 		t.Errorf("%s memories of a direct chat are stored", stored[0])
@@ -328,9 +363,8 @@ func TestQuietRoomsAreThoughtBackOver(t *testing.T) {
 		return fakenet.CallTool("pass-1", "update_room_memories",
 			fmt.Sprintf(`{"changes":[{"action":"add","memory":"The room talks about %s"}]}`, memory))
 	})
-	reflection(t, e, dm, func(fakenet.ModelRequest) fakenet.Reply {
-		return fakenet.CallTool("pass-1", "update_room_memories", `{"changes":[{"action":"add","memory":"a note on Alice"}]}`)
-	})
+	noticed := marker(t, "noticed")
+	reflection(t, e, dm, func(fakenet.ModelRequest) fakenet.Reply { return noticing("pass-1", alice, noticed, 1) })
 	room.WaitForBot(t, alice.Ask(t, room, "let's talk about fish"))
 	dm.WaitForBot(t, alice.Ask(t, dm, "remember this"))
 
@@ -355,10 +389,8 @@ func TestQuietRoomsAreThoughtBackOver(t *testing.T) {
 	if stored := e.Query(t, "SELECT count(*) FROM room_memory WHERE room_id = $1", dm.ID.String())[0]; stored != "0" {
 		t.Errorf("%s memories of a direct chat are stored", stored)
 	}
-	for _, req := range e.Model.Requests(dm.ID.String()) {
-		if req.Labels["kind"] == "reflection" {
-			t.Error("a pass over a direct chat asked the model")
-		}
+	if stored := e.Query(t, "SELECT count(*) FROM user_memory WHERE user_id = $1 AND memory LIKE '%' || $2 AND room_id IS NULL", alice.ID.String(), noticed)[0]; stored != "1" {
+		t.Errorf("%s memories of Alice are stored from the quiet direct chat, want the one its pass added", stored)
 	}
 }
 

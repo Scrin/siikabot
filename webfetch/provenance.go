@@ -5,7 +5,10 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 // Provenance is the rule for which URLs a chat turn may fetch, and which names it may look up. Once the turn
@@ -188,6 +191,24 @@ func namesIn(text string) []string {
 		}
 	}
 	return names
+}
+
+// matrixUserIDs finds Matrix user IDs in text, whose server name may be one that no lookup would find
+var matrixUserIDs = regexp.MustCompile(`@[^\s:@]+:[^\s:@]+`)
+
+// HoldsAddress reports whether text holds an address: a URL, a host name, an IP address or a Matrix user ID. A
+// host name counts only under a real top-level domain, so "Node.js" isn't one, while "socket.io" is.
+func HoldsAddress(text string) bool {
+	if strings.Contains(text, "://") || matrixUserIDs.MatchString(text) {
+		return true
+	}
+	return slices.ContainsFunc(namesIn(text), func(name string) bool {
+		if _, err := netip.ParseAddr(name); err == nil {
+			return true
+		}
+		suffix, icann := publicsuffix.PublicSuffix(name)
+		return icann || strings.Contains(suffix, ".")
+	})
 }
 
 // normalizeName puts a host name or IP address in the form names are compared in: a name in lower case without

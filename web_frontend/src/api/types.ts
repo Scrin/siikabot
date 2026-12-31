@@ -176,6 +176,8 @@ export interface ReflectResponse {
   added: number
   updated: number
   deleted: number
+  /** How many people had something changed of what the bot has noticed about them */
+  people_changed: number
   rejected: number
   /** The pass's trace, empty without tracing */
   trace_id: string
