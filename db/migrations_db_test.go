@@ -132,8 +132,10 @@ func TestClearingTheChatHistoryKeepsWhatPeopleSaved(t *testing.T) {
 	must(SetChatContextAnchor(ctx, Timeline{RoomID: roomA}, 1))
 	addReminder(t, alice, roomA, "dentist", time.Hour)
 	must(SaveMemory(ctx, alice, "likes cats", MemoryView{RoomID: roomA}))
-	_, err := ApplyRoomMemoryChanges(ctx, roomA, []RoomMemoryChange{{Action: RoomMemoryAdd, Memory: "talks about fish"}},
-		RoomMemoryProgress{RoomID: roomA, ReflectedUntil: 4, LastAttemptAt: chatT0}, nil)
+	_, err := ApplyPassChanges(ctx, MemoryView{RoomID: roomA}, PassChanges{
+		Room:   []RoomMemoryChange{{Action: MemoryAdd, Memory: "talks about fish"}},
+		People: []PersonMemoryChange{{Action: MemoryAdd, UserID: alice, Memory: "prefers short answers"}},
+	}, RoomMemoryProgress{RoomID: roomA, ReflectedUntil: 4, LastAttemptAt: chatT0}, nil)
 	must(err)
 	must(SaveChatUsage(ctx, ChatUsage{Kind: UsageTurn, RoomID: roomA, UserID: alice, Model: "m", Outcome: "ok"}))
 	must(SetWebSessionToken(ctx, alice, "token"))
@@ -144,7 +146,7 @@ func TestClearingTheChatHistoryKeepsWhatPeopleSaved(t *testing.T) {
 
 	for table, want := range map[string]int{
 		"chat_history": 0, "chat_references": 0, "chat_images": 0, "chat_context_anchors": 0,
-		"reminders": 1, "user_memory": 1, "room_memory": 1, "room_memory_progress": 1, "chat_usage": 1,
+		"reminders": 1, "user_memory": 2, "room_memory": 1, "room_memory_progress": 1, "chat_usage": 1,
 		"user_authorizations": 1, "chat_config": 1,
 	} {
 		if got := count(t, table); got != want {

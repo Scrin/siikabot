@@ -663,18 +663,19 @@ func (p *pass) run(ctx context.Context) {
 			outcome := reflectionChanged
 			progress.LastOutcome = &outcome
 		}
-		applied, err := db.ApplyRoomMemoryChanges(persistCtx, roomID, changes, progress, p.traceID)
+		made, err := db.ApplyPassChanges(persistCtx, room.memoryView(), db.PassChanges{Room: changes}, progress, p.traceID)
 		if err != nil {
 			return err
 		}
+		applied := made.Room
 
 		for _, change := range applied {
 			switch change.Action {
-			case db.RoomMemoryAdd:
+			case db.MemoryAdd:
 				p.result.Added++
-			case db.RoomMemoryUpdate:
+			case db.MemoryUpdate:
 				p.result.Updated++
-			case db.RoomMemoryDelete:
+			case db.MemoryDelete:
 				p.result.Deleted++
 			}
 			log.Info().Ctx(ctx).
@@ -723,9 +724,9 @@ func (p *pass) run(ctx context.Context) {
 	p.result.Outcome = outcome
 	duration := time.Since(p.start)
 	metrics.RecordRoomMemoryReflection(p.trigger, outcome, "none")
-	metrics.RecordRoomMemoryChanges(db.RoomMemoryAdd, p.result.Added)
-	metrics.RecordRoomMemoryChanges(db.RoomMemoryUpdate, p.result.Updated)
-	metrics.RecordRoomMemoryChanges(db.RoomMemoryDelete, p.result.Deleted)
+	metrics.RecordRoomMemoryChanges(db.MemoryAdd, p.result.Added)
+	metrics.RecordRoomMemoryChanges(db.MemoryUpdate, p.result.Updated)
+	metrics.RecordRoomMemoryChanges(db.MemoryDelete, p.result.Deleted)
 	metrics.RecordRoomMemoryReflectionDuration(duration.Seconds(), len(conversations))
 
 	p.span.SetAttributes(
@@ -926,7 +927,7 @@ func notApplied(changes, applied []db.RoomMemoryChange) []db.RoomMemoryChange {
 	j := 0
 	for _, change := range changes {
 		if j < len(applied) && applied[j].Action == change.Action &&
-			(change.Action == db.RoomMemoryAdd || applied[j].MemoryID == change.MemoryID) {
+			(change.Action == db.MemoryAdd || applied[j].MemoryID == change.MemoryID) {
 			j++
 			continue
 		}
@@ -1149,7 +1150,7 @@ func memoryChanges(calls []llm.ToolCall, memories []db.RoomMemory) ([]changeDeci
 			}
 
 			switch d.change.Action {
-			case db.RoomMemoryAdd:
+			case db.MemoryAdd:
 				// An ID given with an add means nothing: the memory doesn't exist yet
 				d.change.MemoryID, d.previous = 0, ""
 				switch reason := invalidMemoryText(d.change.Memory); {
@@ -1160,13 +1161,13 @@ func memoryChanges(calls []llm.ToolCall, memories []db.RoomMemory) ([]changeDeci
 				default:
 					count++
 				}
-			case db.RoomMemoryUpdate:
+			case db.MemoryUpdate:
 				if c.MemoryID == nil || !known {
 					d.reason = "unknown_memory"
 				} else if reason := invalidMemoryText(d.change.Memory); reason != "" {
 					d.reason = reason
 				}
-			case db.RoomMemoryDelete:
+			case db.MemoryDelete:
 				d.change.Memory = ""
 				if c.MemoryID == nil || !known {
 					d.reason = "unknown_memory"

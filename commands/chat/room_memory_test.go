@@ -245,10 +245,10 @@ func TestMemoryChanges(t *testing.T) {
 	}
 
 	want := []db.RoomMemoryChange{
-		{Action: db.RoomMemoryAdd, Memory: "Several people here play EVE Online."},
-		{Action: db.RoomMemoryUpdate, MemoryID: 2, Memory: "People here ask for answers in Finnish."},
-		{Action: db.RoomMemoryDelete, MemoryID: 3},
-		{Action: db.RoomMemoryAdd, Memory: strings.Repeat("ä", maxRoomMemoryLength)},
+		{Action: db.MemoryAdd, Memory: "Several people here play EVE Online."},
+		{Action: db.MemoryUpdate, MemoryID: 2, Memory: "People here ask for answers in Finnish."},
+		{Action: db.MemoryDelete, MemoryID: 3},
+		{Action: db.MemoryAdd, Memory: strings.Repeat("ä", maxRoomMemoryLength)},
 	}
 	changes := acceptedChanges(decisions)
 	if len(changes) != len(want) {
@@ -290,7 +290,7 @@ func TestMemoryChangesKeepToTheLimit(t *testing.T) {
 		t.Fatalf("memoryChanges() failed: %v", err)
 	}
 	changes := acceptedChanges(decisions)
-	if len(changes) != 2 || changes[0].Action != db.RoomMemoryDelete || changes[1].Memory != "Room for this." {
+	if len(changes) != 2 || changes[0].Action != db.MemoryDelete || changes[1].Memory != "Room for this." {
 		t.Errorf("accepted %#v", changes)
 	}
 	if got := rejectedReasons(decisions); got != "room_full room_full" {
@@ -381,19 +381,19 @@ func TestScheduleOf(t *testing.T) {
 // A change whose memory the admin deleted while the pass ran is the one that didn't take effect
 func TestNotApplied(t *testing.T) {
 	changes := []db.RoomMemoryChange{
-		{Action: db.RoomMemoryAdd, Memory: "new"},
-		{Action: db.RoomMemoryUpdate, MemoryID: 2, Memory: "revised"},
-		{Action: db.RoomMemoryDelete, MemoryID: 3},
-		{Action: db.RoomMemoryAdd, Memory: "another"},
+		{Action: db.MemoryAdd, Memory: "new"},
+		{Action: db.MemoryUpdate, MemoryID: 2, Memory: "revised"},
+		{Action: db.MemoryDelete, MemoryID: 3},
+		{Action: db.MemoryAdd, Memory: "another"},
 	}
 	applied := []db.RoomMemoryChange{
-		{Action: db.RoomMemoryAdd, MemoryID: 41, Memory: "new"},
-		{Action: db.RoomMemoryDelete, MemoryID: 3},
-		{Action: db.RoomMemoryAdd, MemoryID: 42, Memory: "another"},
+		{Action: db.MemoryAdd, MemoryID: 41, Memory: "new"},
+		{Action: db.MemoryDelete, MemoryID: 3},
+		{Action: db.MemoryAdd, MemoryID: 42, Memory: "another"},
 	}
 
 	missing := notApplied(changes, applied)
-	if len(missing) != 1 || missing[0].Action != db.RoomMemoryUpdate || missing[0].MemoryID != 2 {
+	if len(missing) != 1 || missing[0].Action != db.MemoryUpdate || missing[0].MemoryID != 2 {
 		t.Errorf("notApplied() = %#v, want the update of memory 2", missing)
 	}
 	if missing := notApplied(changes[:1], applied[:1]); len(missing) != 0 {

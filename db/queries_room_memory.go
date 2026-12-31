@@ -64,11 +64,11 @@ func (s RoomMemoryState) HasNewHistory() bool {
 	return s.Until > s.After
 }
 
-// The changes a pass can make to a room's memories
+// The changes a pass can make to a memory
 const (
-	RoomMemoryAdd    = "add"
-	RoomMemoryUpdate = "update"
-	RoomMemoryDelete = "delete"
+	MemoryAdd    = "add"
+	MemoryUpdate = "update"
+	MemoryDelete = "delete"
 )
 
 // RoomMemoryChange is one change a pass makes to a room's memories. MemoryID names the memory an
@@ -78,6 +78,22 @@ type RoomMemoryChange struct {
 	Action   string
 	MemoryID int64
 	Memory   string
+}
+
+// PersonMemoryChange is one change a pass makes to what the bot has noticed about a person. The fields other
+// than UserID are as in RoomMemoryChange.
+type PersonMemoryChange struct {
+	Action   string
+	UserID   string
+	MemoryID int64
+	Memory   string
+}
+
+// PassChanges are the changes a pass makes: to the bot's memories of the room, and to what it has noticed
+// about the people in it
+type PassChanges struct {
+	Room   []RoomMemoryChange
+	People []PersonMemoryChange
 }
 
 // roomMemoryColumns are the columns of a RoomMemory
@@ -224,65 +240,111 @@ func GetConversationsSince(ctx context.Context, roomID string, after, until int6
 	return messages, nil
 }
 
-// ApplyRoomMemoryChanges makes the changes a pass decided on to a room's memories, in order, and
-// records the progress the pass made, in one transaction. Each memory it adds or updates records
-// traceID, the pass's trace, nil if it has none. An update or delete of a memory that is no longer
-// there, deleted on the dashboard while the pass ran, changes nothing. Returns the changes that took
-// effect, an add with the ID of the memory it created.
-func ApplyRoomMemoryChanges(ctx context.Context, roomID string, changes []RoomMemoryChange, progress RoomMemoryProgress, traceID *string) ([]RoomMemoryChange, error) {
+// ApplyPassChanges makes the changes a pass over a room decided on, in order, and records the progress the
+// pass made, in one transaction. view is the room, and where what the pass noticed about people is used from
+// then on: a group room keeps it to itself and DMs, a DM keeps it to DMs. Each memory the pass adds or
+// updates records traceID, the pass's trace, nil if it has none.
+//
+// A pass changes only the noticed memories of a person, in the same scope, never what they asked the bot to
+// remember. An update or delete of a memory that is no longer there, deleted while the pass ran, changes
+// nothing. Returns the changes that took effect, an add with the ID of the memory it created.
+func ApplyPassChanges(ctx context.Context, view MemoryView, changes PassChanges, progress RoomMemoryProgress, traceID *string) (PassChanges, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("room_id", roomID).Msg("Failed to begin transaction for room memory changes")
-		return nil, err
+		log.Error().Ctx(ctx).Err(err).Str("room_id", view.RoomID).Msg("Failed to begin transaction for a pass's memory changes")
+		return PassChanges{}, err
 	}
 	defer tx.Rollback(ctx)
 
-	var applied []RoomMemoryChange
-	for _, change := range changes {
-		var affected int64
-		switch change.Action {
-		case RoomMemoryAdd:
-			err = tx.QueryRow(ctx,
-				`INSERT INTO room_memory (room_id, memory, created_trace_id, updated_trace_id)
-				VALUES ($1, $2, $3, $3) RETURNING id`,
-				roomID, change.Memory, traceID).Scan(&change.MemoryID)
-			affected = 1
-		case RoomMemoryUpdate:
-			var tag pgconn.CommandTag
-			tag, err = tx.Exec(ctx,
-				`UPDATE room_memory SET memory = $3, updated_at = NOW(), updated_trace_id = $4
-				WHERE id = $1 AND room_id = $2`,
-				change.MemoryID, roomID, change.Memory, traceID)
-			affected = tag.RowsAffected()
-		case RoomMemoryDelete:
-			var tag pgconn.CommandTag
-			tag, err = tx.Exec(ctx,
-				"DELETE FROM room_memory WHERE id = $1 AND room_id = $2",
-				change.MemoryID, roomID)
-			affected = tag.RowsAffected()
-		}
+	var applied PassChanges
+	for _, change := range changes.Room {
+		took, err := applyRoomMemoryChange(ctx, tx, view.RoomID, &change, traceID)
 		if err != nil {
 			log.Error().Ctx(ctx).Err(err).
-				Str("room_id", roomID).
+				Str("room_id", view.RoomID).
 				Str("action", change.Action).
 				Int64("memory_id", change.MemoryID).
 				Msg("Failed to change a room memory")
-			return nil, err
+			return PassChanges{}, err
 		}
-		if affected > 0 {
-			applied = append(applied, change)
+		if took {
+			applied.Room = append(applied.Room, change)
+		}
+	}
+	for _, change := range changes.People {
+		took, err := applyPersonMemoryChange(ctx, tx, view, &change, traceID)
+		if err != nil {
+			log.Error().Ctx(ctx).Err(err).
+				Str("room_id", view.RoomID).
+				Bool("is_dm", view.IsDM).
+				Str("user_id", change.UserID).
+				Str("action", change.Action).
+				Int64("memory_id", change.MemoryID).
+				Msg("Failed to change a noticed memory")
+			return PassChanges{}, err
+		}
+		if took {
+			applied.People = append(applied.People, change)
 		}
 	}
 
 	if err := saveRoomMemoryProgress(ctx, tx, progress); err != nil {
-		return nil, err
+		return PassChanges{}, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		log.Error().Ctx(ctx).Err(err).Str("room_id", roomID).Msg("Failed to commit room memory changes")
-		return nil, err
+		log.Error().Ctx(ctx).Err(err).Str("room_id", view.RoomID).Msg("Failed to commit a pass's memory changes")
+		return PassChanges{}, err
 	}
 	return applied, nil
+}
+
+// applyRoomMemoryChange makes one change to a room's memories, and reports whether there was anything to
+// change. An add gets the ID of the memory it created.
+func applyRoomMemoryChange(ctx context.Context, tx pgx.Tx, roomID string, change *RoomMemoryChange, traceID *string) (bool, error) {
+	var tag pgconn.CommandTag
+	var err error
+	switch change.Action {
+	case MemoryAdd:
+		err := tx.QueryRow(ctx,
+			`INSERT INTO room_memory (room_id, memory, created_trace_id, updated_trace_id)
+			VALUES ($1, $2, $3, $3) RETURNING id`,
+			roomID, change.Memory, traceID).Scan(&change.MemoryID)
+		return err == nil, err
+	case MemoryUpdate:
+		tag, err = tx.Exec(ctx,
+			`UPDATE room_memory SET memory = $3, updated_at = NOW(), updated_trace_id = $4
+			WHERE id = $1 AND room_id = $2`,
+			change.MemoryID, roomID, change.Memory, traceID)
+	case MemoryDelete:
+		tag, err = tx.Exec(ctx, "DELETE FROM room_memory WHERE id = $1 AND room_id = $2", change.MemoryID, roomID)
+	}
+	return tag.RowsAffected() > 0, err
+}
+
+// applyPersonMemoryChange makes one change to what the bot has noticed about a person in view, and reports
+// whether there was anything to change. An add gets the ID of the memory it created.
+func applyPersonMemoryChange(ctx context.Context, tx pgx.Tx, view MemoryView, change *PersonMemoryChange, traceID *string) (bool, error) {
+	// The memories the pass may change: the person's, noticed, and of the same scope as an add would get
+	const own = "id = $1 AND user_id = $2 AND source = '" + MemoryNoticed + "' AND room_id IS NOT DISTINCT FROM $3"
+
+	var tag pgconn.CommandTag
+	var err error
+	switch change.Action {
+	case MemoryAdd:
+		err := tx.QueryRow(ctx,
+			`INSERT INTO user_memory (user_id, memory, source, room_id, created_trace_id, updated_trace_id)
+			VALUES ($1, $2, $3, $4, $5, $5) RETURNING id`,
+			change.UserID, change.Memory, MemoryNoticed, view.scope(), traceID).Scan(&change.MemoryID)
+		return err == nil, err
+	case MemoryUpdate:
+		tag, err = tx.Exec(ctx,
+			"UPDATE user_memory SET memory = $4, updated_at = NOW(), updated_trace_id = $5 WHERE "+own,
+			change.MemoryID, change.UserID, view.scope(), change.Memory, traceID)
+	case MemoryDelete:
+		tag, err = tx.Exec(ctx, "DELETE FROM user_memory WHERE "+own, change.MemoryID, change.UserID, view.scope())
+	}
+	return tag.RowsAffected() > 0, err
 }
 
 // SaveRoomMemoryProgress records how far the bot has thought back over a room, for a pass that
