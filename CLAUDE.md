@@ -521,7 +521,7 @@ SIIKABOT_TEST_POSTGRES="postgres://user@localhost:5432/postgres?sslmode=disable"
 
 Without libolm installed, build with `-tags goolm`.
 
-CI runs the Go tests with `-race`, the end-to-end tests (the browser tests among them), and the frontend's tests and type-check on every pull request, and all of them on every push to master, before `main.yml` builds and publishes the image. A failing test stops the image from being published.
+CI runs the Go tests with `-race`, the end-to-end tests (the browser tests among them), and the frontend's tests and type-check on every pull request, and all of them on every push to master. There `main.yml` builds the images at the same time, without pushing them anywhere: its `publish` job pushes them to the registry only once every test and both builds have passed.
 
 #### End-to-End Tests
 
