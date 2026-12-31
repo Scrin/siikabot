@@ -59,6 +59,8 @@ export interface ReminderResponse {
 
 export interface RemindersResponse {
   reminders: ReminderResponse[]
+  /** How many reminders one person can have waiting at once, in all rooms together */
+  max_reminders: number
 }
 
 // Room types

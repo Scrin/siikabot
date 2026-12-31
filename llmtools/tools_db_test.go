@@ -139,6 +139,23 @@ func TestManageRemindersToolLists(t *testing.T) {
 	}
 }
 
+// Someone with as many reminders as they can have is told so, in a result that explains it rather than an error.
+// Nothing is posted, so this needs no homeserver.
+func TestManageRemindersToolAtTheLimit(t *testing.T) {
+	dbtest.Use(t)
+	for range db.MaxPendingReminders {
+		if _, err := db.AddReminder(context.Background(), db.Reminder{RemindTime: time.Now().Add(time.Hour),
+			UserID: toolAlice, RoomID: toolOther, Message: "sauna"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result := callIn(t, turn(toolAlice, toolRoom, false), handleManageRemindersToolCall, `{"action":"create","time":"1h","message":"dentist"}`)
+	assertContains(t, result, "The reminder wasn't set", toolAlice+" already has 50 reminders")
+	if strings.Contains(result, "sauna") {
+		t.Errorf("the refusal says what the reminders of another room are:\n%s", result)
+	}
+}
+
 // The message stats come from the turn's room, whatever people the model asks about
 func TestMessageStatsTool(t *testing.T) {
 	dbtest.Use(t)

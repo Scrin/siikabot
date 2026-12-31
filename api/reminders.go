@@ -25,6 +25,8 @@ type ReminderResponse struct {
 // RemindersResponse is the response for the reminders endpoint
 type RemindersResponse struct {
 	Reminders []ReminderResponse `json:"reminders"`
+	// MaxReminders is how many one person can have waiting at once
+	MaxReminders int `json:"max_reminders"`
 }
 
 // RemindersHandler returns the authenticated user's active reminders
@@ -47,7 +49,8 @@ func RemindersHandler(c *gin.Context) {
 	}
 
 	response := RemindersResponse{
-		Reminders: make([]ReminderResponse, len(reminders)),
+		Reminders:    make([]ReminderResponse, len(reminders)),
+		MaxReminders: db.MaxPendingReminders,
 	}
 	for i, rem := range reminders {
 		roomName := matrix.GetRoomName(ctx, rem.RoomID)

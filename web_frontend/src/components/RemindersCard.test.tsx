@@ -37,6 +37,7 @@ function mockOneReminder() {
           message: 'Dentist',
         },
       ],
+      max_reminders: 50,
     },
     error: null,
   } as ReturnType<typeof queries.useReminders>)
@@ -159,6 +160,17 @@ describe('RemindersCard', () => {
       render(<RemindersCard />)
       expect(screen.getByText('Test Room')).toBeInTheDocument()
       expect(screen.getByText('(!room:example.com)')).toBeInTheDocument()
+    })
+  })
+
+  describe('limit', () => {
+    it('should say how many reminders there are and how many there can be', () => {
+      mockOneReminder()
+
+      render(<RemindersCard />)
+      expect(
+        screen.getByText('1 of the 50 reminders you can have waiting at once')
+      ).toBeInTheDocument()
     })
   })
 

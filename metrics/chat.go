@@ -53,6 +53,12 @@ var toolCalls = makeCollector(prometheus.NewCounterVec(prometheus.CounterOpts{
 	Help: "Total number of tool calls made",
 }, []string{"tool", "status"}))
 
+// Not by tool: the calls over the limit are only counted, not looked at
+var toolCallsRefused = makeCollector(prometheus.NewCounter(prometheus.CounterOpts{
+	Name: metricPrefix + "tool_calls_refused_count",
+	Help: "Total number of tool calls that weren't run because the model asked for too many",
+}))
+
 var toolErrors = makeCollector(prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: metricPrefix + "tool_errors_count",
 	Help: "Total number of failed tool calls by error kind",
@@ -91,6 +97,11 @@ func RecordToolCall(tool string, success bool) {
 		status = "failure"
 	}
 	toolCalls.WithLabelValues(tool, status).Inc()
+}
+
+// RecordToolCallsRefused records tool calls that weren't run because the model asked for too many
+func RecordToolCallsRefused(count int) {
+	toolCallsRefused.Add(float64(count))
 }
 
 // RecordToolLatency records the latency of a tool call

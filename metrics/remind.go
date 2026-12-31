@@ -9,6 +9,11 @@ var remindersCreated = makeCollector(prometheus.NewCounter(prometheus.CounterOpt
 	Help: "Total number of reminders created",
 }))
 
+var remindersRefused = makeCollector(prometheus.NewCounter(prometheus.CounterOpts{
+	Name: metricPrefix + "reminders_refused_count",
+	Help: "Total number of reminders not set because the person had too many waiting already",
+}))
+
 var remindersTriggered = makeCollector(prometheus.NewCounter(prometheus.CounterOpts{
 	Name: metricPrefix + "reminders_triggered_count",
 	Help: "Total number of reminders triggered and delivered",
@@ -28,6 +33,11 @@ var remindersActive = makeCollector(prometheus.NewGauge(prometheus.GaugeOpts{
 func RecordReminderCreated() {
 	remindersCreated.Inc()
 	remindersActive.Inc()
+}
+
+// RecordReminderRefused records a reminder not being set because the person had too many waiting already
+func RecordReminderRefused() {
+	remindersRefused.Inc()
 }
 
 // RecordReminderTriggered records a reminder being triggered and delivered

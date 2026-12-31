@@ -467,8 +467,9 @@ func failureMessage(outcome string, cfg db.ChatConfig) string {
 	case "tool_failed":
 		return "Failed to process tool calls"
 	case "tool_limit":
-		return fmt.Sprintf("That needed more tool calls than the %d %s one answer allows, so I stopped before finishing. "+
-			"Try again, or ask something narrower.", cfg.MaxToolIterations, plural(cfg.MaxToolIterations, "round", "rounds"))
+		return fmt.Sprintf("That needed more tool calls than the %d %s and %d calls one answer allows, so I stopped before "+
+			"finishing. Try again, or ask something narrower.", cfg.MaxToolIterations,
+			plural(cfg.MaxToolIterations, "round", "rounds"), maxToolCallsPerTurn)
 	default:
 		return "Failed to process chat request"
 	}
@@ -905,7 +906,9 @@ func extractAssistantResponse(ctx context.Context, roomID, sender, model string,
 	return assistantResponse, ""
 }
 
-// processToolCalls handles the iterative tool calling process.
+// processToolCalls handles the iterative tool calling process: it runs the calls the model asked for
+// and asks it again, round after round, until it stops asking for tools or the turn has used up its
+// rounds or its calls (see limitToolCalls). It then gets one last request that can't call any more.
 //
 // Returns the iteration count, the updated messages, and the final response the answer is read
 // from. If the turn fails along the way, the response is nil and the failure outcome says why;
@@ -921,29 +924,40 @@ func processToolCalls(
 	stats *turnStats,
 ) (int, []llm.Message, *llm.ChatResponse, string) {
 	roomID := turn.RoomID
-
-	// Keep calling tools until the model stops asking for them or the configured iteration limit
-	// is reached
 	currentResp := chatResp
-	iterationCount := 1 // by the time we're here, we've already made one request
 
-	maxIterations := cfg.MaxToolIterations
-	for iterationCount < maxIterations {
-		iterationCount++
+	for round := 1; ; round++ {
+		// The request the calls came from is counted, and the last request of a turn out of rounds isn't
+		iterationCount := min(round+1, cfg.MaxToolIterations)
+
+		calls := limitToolCalls(currentResp.Choices[0].Message.ToolCalls, stats.toolCallsLeft())
+		if calls.refused > 0 {
+			stats.toolCallsRefused += calls.refused
+			metrics.RecordToolCallsRefused(calls.refused)
+			log.Warn().Ctx(ctx).
+				Str("room_id", roomID).
+				Str("sender", sender).
+				Str("model", model).
+				Int("iteration", iterationCount).
+				Int("tool_calls", len(calls.run)).
+				Int("refused_tool_calls", calls.refused).
+				Msg("Model asked for more tool calls than the turn may run")
+		}
 
 		// Add the assistant's message with tool calls
 		messages = append(messages, llm.Message{
 			Role:      "assistant",
 			Content:   "", // Content should be empty when there are tool calls
-			ToolCalls: currentResp.Choices[0].Message.ToolCalls,
+			ToolCalls: calls.shown,
 		})
 
 		// Process tool calls, with the fetches they make held to what the turn has seen so far
 		toolStart := time.Now()
-		toolResponses, err := toolRegistry.HandleToolCallsIndividually(withFetchProvenance(toolCtx, messages, tools),
-			currentResp.Choices[0].Message.ToolCalls)
-		stats.recordToolExecution(currentResp.Choices[0].Message.ToolCalls, toolResponses, time.Since(toolStart))
+		toolResponses, err := toolRegistry.HandleToolCallsIndividually(withFetchProvenance(toolCtx, messages, tools), calls.run)
+		stats.recordToolExecution(calls.run, toolResponses, time.Since(toolStart))
 		if err != nil {
+			// The calls are already in the messages, and a request with calls nobody answered
+			// would only be rejected
 			log.Error().Ctx(ctx).Err(err).
 				Str("room_id", roomID).
 				Str("model", model).
@@ -951,10 +965,11 @@ func processToolCalls(
 				Msg("Failed to handle tool calls")
 			return iterationCount, messages, nil, "tool_failed"
 		}
+		toolResponses = append(toolResponses, calls.refusals()...)
 
 		// Persist the calls together with their responses, after execution, so a call is never
 		// stored without the response that answers it
-		saveToolCallHistory(ctx, turn, currentResp.Choices[0].Message.ToolCalls, toolResponses, tools)
+		saveToolCallHistory(ctx, turn, calls.shown, toolResponses, tools)
 
 		// Add each tool response as a separate message
 		for _, toolResp := range toolResponses {
@@ -965,8 +980,15 @@ func processToolCalls(
 			})
 		}
 
-		// Update the request with the new messages
-		req := chatRequest(cfg, messages, tools, requestLabels(roomID, sender, iterationCount))
+		// Update the request with the new messages. The last one tells the model the tools are spent
+		// and doesn't let it call them.
+		last := round >= cfg.MaxToolIterations || stats.toolCallsLeft() == 0
+		labels := requestLabels(roomID, sender, iterationCount)
+		req := chatRequest(cfg, messages, tools, labels)
+		if last {
+			req = toolLimitRequest(cfg, messages, tools, labels)
+			messages = req.Messages
+		}
 
 		// Log the request for debugging
 		log.Debug().Ctx(ctx).
@@ -975,6 +997,7 @@ func processToolCalls(
 			Str("model", model).
 			Int("message_count", len(messages)).
 			Int("iteration", iterationCount).
+			Bool("tools_spent", last).
 			Msg("Sending chat request for tool iteration")
 
 		// Send the next request to the model API
@@ -996,14 +1019,28 @@ func processToolCalls(
 				Msg("Chat API returned no choices for tool iteration")
 			return iterationCount, messages, nil, "no_choices"
 		}
-
-		// Update the current response for the next iteration
 		currentResp = nextResp
+
+		if last {
+			// The model may still try to call a tool, from a provider that ignores tool_choice. There is
+			// nothing to run the call with, and no answer.
+			if asksOnlyForTools(currentResp) {
+				log.Warn().Ctx(ctx).
+					Str("room_id", roomID).
+					Str("model", model).
+					Int("iteration", iterationCount).
+					Int("tool_calls", len(currentResp.Choices[0].Message.ToolCalls)).
+					Str("finish_reason", currentResp.Choices[0].FinishReason).
+					Msg("Model asked for more tools after reaching the tool limit")
+				return iterationCount, messages, nil, "tool_limit"
+			}
+			return iterationCount, messages, currentResp, ""
+		}
 
 		// Check if the model wants to use more tools
 		if currentResp.Choices[0].FinishReason != "tool_calls" || len(currentResp.Choices[0].Message.ToolCalls) == 0 {
 			// No more tool calls, we have our final response
-			break
+			return iterationCount, messages, currentResp, ""
 		}
 
 		// Log that we're continuing with another tool iteration
@@ -1015,101 +1052,6 @@ func processToolCalls(
 			Int("iteration", iterationCount).
 			Msg("Model requested additional tool calls")
 	}
-
-	// After iterations are complete or max iterations reached, get the final response
-	if currentResp.Choices[0].FinishReason == "tool_calls" && iterationCount >= maxIterations {
-		// We hit the maximum number of iterations but the model still wants to use tools. Run the
-		// calls it made, then make one final request that can't call any more.
-		log.Debug().Ctx(ctx).
-			Str("room_id", roomID).
-			Str("sender", sender).
-			Str("model", model).
-			Int("iteration", iterationCount).
-			Msg("Reached maximum tool iterations, making final request that can't call tools")
-
-		// Add the last assistant message with tool calls
-		messages = append(messages, llm.Message{
-			Role:      "assistant",
-			Content:   "", // Content should be empty when there are tool calls
-			ToolCalls: currentResp.Choices[0].Message.ToolCalls,
-		})
-
-		// Process the final tool calls, with the fetches they make held to what the turn has seen so far
-		toolStart := time.Now()
-		toolResponses, err := toolRegistry.HandleToolCallsIndividually(withFetchProvenance(toolCtx, messages, tools),
-			currentResp.Choices[0].Message.ToolCalls)
-		stats.recordToolExecution(currentResp.Choices[0].Message.ToolCalls, toolResponses, time.Since(toolStart))
-		if err != nil {
-			// The calls are already in the messages, and a request with calls nobody answered
-			// would only be rejected
-			log.Error().Ctx(ctx).Err(err).
-				Str("room_id", roomID).
-				Str("model", model).
-				Int("iteration", iterationCount).
-				Msg("Failed to handle tool calls")
-			return iterationCount, messages, nil, "tool_failed"
-		}
-
-		// Persist the calls together with their responses, after execution, so a call is never
-		// stored without the response that answers it
-		saveToolCallHistory(ctx, turn, currentResp.Choices[0].Message.ToolCalls, toolResponses, tools)
-
-		// Add each tool response as a separate message
-		for _, toolResp := range toolResponses {
-			messages = append(messages, llm.Message{
-				Role:       "tool",
-				Content:    toolResp.Response,
-				ToolCallID: toolResp.ToolCallID,
-			})
-		}
-
-		// Final request, which tells the model the tools are spent and doesn't let it call them
-		req := toolLimitRequest(cfg, messages, tools, requestLabels(roomID, sender, iterationCount))
-		messages = req.Messages
-
-		// Log the final request
-		log.Debug().Ctx(ctx).
-			Str("room_id", roomID).
-			Str("sender", sender).
-			Str("model", model).
-			Int("message_count", len(messages)).
-			Msg("Sending final request that can't call tools")
-
-		// Send the final request to the model API
-		callStart := time.Now()
-		finalResp, err := llm.SendChatRequest(ctx, req)
-		stats.recordModelCall(finalResp, time.Since(callStart))
-		if err != nil {
-			log.Error().Ctx(ctx).Err(err).
-				Str("room_id", roomID).
-				Str("model", model).
-				Msg("Failed to send final request")
-			return iterationCount, messages, nil, requestFailure(ctx)
-		} else if len(finalResp.Choices) == 0 {
-			log.Error().Ctx(ctx).
-				Str("room_id", roomID).
-				Str("model", model).
-				Msg("Final chat API returned no choices")
-			return iterationCount, messages, nil, "no_choices"
-		}
-
-		// The model may still try to call a tool, from a provider that ignores tool_choice. There is
-		// nothing to run the call with, and no answer.
-		if asksOnlyForTools(finalResp) {
-			log.Warn().Ctx(ctx).
-				Str("room_id", roomID).
-				Str("model", model).
-				Int("iteration", iterationCount).
-				Int("tool_calls", len(finalResp.Choices[0].Message.ToolCalls)).
-				Str("finish_reason", finalResp.Choices[0].FinishReason).
-				Msg("Model asked for more tools after reaching the tool iteration limit")
-			return iterationCount, messages, nil, "tool_limit"
-		}
-
-		currentResp = finalResp
-	}
-
-	return iterationCount, messages, currentResp, ""
 }
 
 // saveToolCallHistory persists a batch of tool calls together with the responses they produced.

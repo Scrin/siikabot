@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,13 +27,14 @@ const maxListedMembers = 25
 // Being cold and direct is only the default. People differ in how they like to be answered, and what they
 // say, what they asked the bot to remember and what it noticed about them all go before it, for each of
 // them separately, although the answers to everyone else are in the same history.
-const styleInstructions = "Keep your responses concise and helpful. By default, be cold and direct: no " +
+var styleInstructions = "Keep your responses concise and helpful. By default, be cold and direct: no " +
 	"yapping/rambling, no emojis and no warmth. When the person you're answering wants it otherwise, answer them " +
 	"their way: go by what they say or show in the conversation, then by what you remember of them, then by what you " +
 	"remember of the room. This goes for each person separately: how you answered someone else doesn't set how you " +
 	"answer them. Use markdown formatting in your responses. " +
 	"When you need several independent pieces of information, request all of the tool calls " +
-	"together in one turn rather than one at a time. Work out arithmetic, dates, conversions and other exact " +
+	"together in one turn rather than one at a time, though no more than " + strconv.Itoa(maxToolCallsPerRound) +
+	" of them, since the rest wouldn't be run. Work out arithmetic, dates, conversions and other exact " +
 	"figures with the calculate tool rather than in your head, and check versions, advisories and end-of-life dates " +
 	"with software_info rather than from memory."
 

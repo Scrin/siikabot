@@ -68,8 +68,10 @@ type turnStats struct {
 	// response in any of their attempts
 	modelCalls       int
 	failedModelCalls int
-	// toolsCalled is the tools the model asked for, by the names it gave
+	// toolsCalled is the tools the model called within the limits on tool calls, by the names it gave
 	toolsCalled []string
+	// toolCallsRefused is how many calls weren't run because they were over those limits
+	toolCallsRefused int
 	// toolsRun and toolsFailed are the tool of each call that was run, and of each that failed
 	toolsRun    []string
 	toolsFailed []string
@@ -179,6 +181,11 @@ func (s *turnStats) recordToolExecution(toolCalls []llm.ToolCall, responses []ll
 	}
 }
 
+// toolCallsLeft is how many more tool calls the turn may run
+func (s *turnStats) toolCallsLeft() int {
+	return max(maxToolCallsPerTurn-len(s.toolsCalled), 0)
+}
+
 // cacheHitRate returns the share of prompt tokens served from the provider's cache
 func (s *turnStats) cacheHitRate() float64 {
 	if s.promptTokens == 0 {
@@ -237,6 +244,7 @@ func (s *turnStats) finish(ctx context.Context, roomID, sender, model string, to
 		Str("outcome", s.outcome).
 		Int("tool_iterations", s.iterations).
 		Strs("tools_called", s.toolsCalled).
+		Int("refused_tool_calls", s.toolCallsRefused).
 		Int("turn_image_count", s.turnImages).
 		Int("history_image_count", s.historyImages).
 		Int("room_memory_count", s.roomMemories).
@@ -310,6 +318,7 @@ func (s *turnStats) recordOnSpan(span trace.Span) {
 		attribute.String("siikabot.chat.outcome", s.outcome),
 		attribute.Int("siikabot.chat.tool_iterations", s.iterations),
 		attribute.StringSlice("siikabot.chat.tools_called", s.toolsCalled),
+		attribute.Int("siikabot.chat.refused_tool_call_count", s.toolCallsRefused),
 		attribute.Int("siikabot.chat.prompt_tokens", s.promptTokens),
 		attribute.Int("siikabot.chat.completion_tokens", s.completionTokens),
 		attribute.Int("siikabot.chat.cached_prompt_tokens", s.cachedTokens),

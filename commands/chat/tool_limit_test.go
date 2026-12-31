@@ -2,6 +2,8 @@ package chat
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,5 +74,73 @@ func TestToolLimitRequest(t *testing.T) {
 	// The turn's own messages are left as they were, even with room to append in place
 	if extended := messages[:3]; extended[2].Content != nil {
 		t.Errorf("the turn's messages were written to: %+v", extended[2])
+	}
+}
+
+// A round runs no more calls than it and the turn may, and of the rest only the first is shown to the
+// model, with a response that speaks for all of them
+func TestLimitToolCalls(t *testing.T) {
+	tests := []struct {
+		name                   string
+		calls, left            int
+		wantRun, wantShown     int
+		wantRefused            int
+		wantResponse, dontWant string
+	}{
+		{"a few", 3, maxToolCallsPerTurn, 3, 3, 0, "", ""},
+		{"as many as a round runs", maxToolCallsPerRound, maxToolCallsPerTurn, maxToolCallsPerRound, maxToolCallsPerRound, 0, "", ""},
+		{"one too many", maxToolCallsPerRound + 1, maxToolCallsPerTurn, maxToolCallsPerRound, maxToolCallsPerRound + 1, 1,
+			"This call wasn't run: ", "calls you made after it"},
+		{"one for every day of a year", 365, maxToolCallsPerTurn, maxToolCallsPerRound, maxToolCallsPerRound + 1,
+			365 - maxToolCallsPerRound, fmt.Sprintf("nor were the %d calls you made after it", 364-maxToolCallsPerRound), ""},
+		{"as many as the turn has left", 2, 2, 2, 2, 0, "", ""},
+		{"more than the turn has left", 5, 2, 2, 3, 3, "nor were the 2 calls you made after it", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := make([]llm.ToolCall, tt.calls)
+			for i := range calls {
+				calls[i] = llm.ToolCall{ID: fmt.Sprintf("call_%d", i), Type: "function", Function: llm.ToolFunction{Name: "get_time"}}
+			}
+
+			limited := limitToolCalls(calls, tt.left)
+			if len(limited.run) != tt.wantRun || len(limited.shown) != tt.wantShown || limited.refused != tt.wantRefused {
+				t.Fatalf("%d calls are run, %d shown and %d refused, want %d, %d and %d",
+					len(limited.run), len(limited.shown), limited.refused, tt.wantRun, tt.wantShown, tt.wantRefused)
+			}
+
+			// Every call that is shown has exactly one response: its own, or the refusal
+			refusals := limited.refusals()
+			if len(limited.run)+len(refusals) != len(limited.shown) {
+				t.Fatalf("%d calls are run and %d refused with a response, but %d are shown", len(limited.run), len(refusals), len(limited.shown))
+			}
+			if tt.wantRefused == 0 {
+				return
+			}
+			if want := fmt.Sprintf("call_%d", tt.wantRun); refusals[0].ToolCallID != want {
+				t.Errorf("the refusal answers %s, want the first call that wasn't run, %s", refusals[0].ToolCallID, want)
+			}
+			if !strings.Contains(refusals[0].Response, tt.wantResponse) {
+				t.Errorf("the refusal is %q, want it to contain %q", refusals[0].Response, tt.wantResponse)
+			}
+			if tt.dontWant != "" && strings.Contains(refusals[0].Response, tt.dontWant) {
+				t.Errorf("the refusal is %q, which speaks of calls there weren't", refusals[0].Response)
+			}
+		})
+	}
+}
+
+// What a turn has left goes down with every call it runs, never below none
+func TestToolCallsLeft(t *testing.T) {
+	stats := &turnStats{}
+	round := make([]llm.ToolCall, maxToolCallsPerRound)
+	for ran := 0; ran < maxToolCallsPerTurn; ran += len(round) {
+		if got, want := stats.toolCallsLeft(), maxToolCallsPerTurn-ran; got != want {
+			t.Fatalf("after %d calls, %d are left, want %d", ran, got, want)
+		}
+		stats.recordToolExecution(round, nil, 0)
+	}
+	if got := stats.toolCallsLeft(); got != 0 {
+		t.Errorf("after all of the turn's calls, %d are left", got)
 	}
 }

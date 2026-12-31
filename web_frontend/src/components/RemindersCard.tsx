@@ -54,12 +54,17 @@ export function RemindersCard() {
   }
 
   return (
-    <AnimatedList
-      items={reminders}
-      keyExtractor={(reminder) => reminder.id}
-      className="space-y-3"
-      renderItem={(reminder) => <ReminderItem reminder={reminder} />}
-    />
+    <div className="space-y-3">
+      <AnimatedList
+        items={reminders}
+        keyExtractor={(reminder) => reminder.id}
+        className="space-y-3"
+        renderItem={(reminder) => <ReminderItem reminder={reminder} />}
+      />
+      <p className="text-xs text-slate-500">
+        {reminders.length} of the {data?.max_reminders} reminders you can have waiting at once
+      </p>
+    </div>
   )
 }
 

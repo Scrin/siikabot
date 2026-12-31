@@ -236,7 +236,8 @@ var settings = []setting{
 		summary: "the rounds of tool calls one turn may make",
 		help: "How many rounds of tool calls one turn may make. Each round is another model call carrying the whole " +
 			"conversation, so more rounds cost more and take longer. Once they're used up, the model answers with " +
-			"what it has found so far.",
+			"what it has found so far. However many rounds there are, one round runs at most " +
+			strconv.Itoa(maxToolCallsPerRound) + " calls and one turn at most " + strconv.Itoa(maxToolCallsPerTurn) + ".",
 		allowed: func(db.ChatConfig) string { return fmt.Sprintf("1 to %d", maxToolIterationsBound) },
 		example: "8",
 		show:    func(cfg db.ChatConfig) string { return strconv.Itoa(cfg.MaxToolIterations) },

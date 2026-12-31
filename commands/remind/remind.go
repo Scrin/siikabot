@@ -42,6 +42,8 @@ var (
 	ErrNotFound = errors.New("no such reminder")
 	// ErrAlreadyDelivered means the reminder went off before it could be deleted
 	ErrAlreadyDelivered = errors.New("the reminder has already gone off")
+	// ErrTooMany means the person already has as many reminders waiting as they can
+	ErrTooMany = db.ErrTooManyReminders
 )
 
 // TimeError says why the time of a reminder couldn't be read, as either a duration or a date and
@@ -69,9 +71,20 @@ func Init(ctx context.Context) {
 	}
 }
 
-// Create saves a new reminder and starts its timer, returning its ID
+// Create saves a new reminder and starts its timer, returning its ID. It returns ErrTooMany if the person
+// already has as many waiting as they can.
 func Create(ctx context.Context, rem db.Reminder) (int64, error) {
 	id, err := db.AddReminder(ctx, rem)
+	if errors.Is(err, ErrTooMany) {
+		metrics.RecordReminderRefused()
+		log.Info().
+			Ctx(ctx).
+			Str("user_id", rem.UserID).
+			Str("room_id", rem.RoomID).
+			Int("max_reminders", db.MaxPendingReminders).
+			Msg("Reminder refused, since the person has too many waiting")
+		return 0, err
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -223,6 +236,11 @@ func Handle(ctx context.Context, roomID, sender, msg, msgType, formattedBody str
 	}
 
 	id, err := Create(ctx, rem)
+	if errors.Is(err, ErrTooMany) {
+		matrix.SendMessage(ctx, roomID, fmt.Sprintf("You already have %d reminders waiting to go off, in all rooms together, "+
+			"which is the most one person can have. Delete one first, in the chat or on the web dashboard.", db.MaxPendingReminders))
+		return
+	}
 	if err != nil {
 		matrix.SendMessage(ctx, roomID, "Failed to save reminder: "+err.Error())
 		return

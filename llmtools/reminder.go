@@ -28,6 +28,7 @@ var ManageRemindersToolDefinition = llm.ToolDefinition{
 		Name: "manage_reminders",
 		Description: "Manage the reminders of the author of the latest message in this room. " +
 			"'create' sets a reminder that mentions them when it triggers at a specified time or after a specified duration; it can't remind anyone else. " +
+			fmt.Sprintf("One person can have at most %d reminders waiting, in all rooms together, and reminders can't repeat. ", db.MaxPendingReminders) +
 			"'list' shows the reminders they have set in this room that are still to go off, and 'delete' deletes one of them by ID. " +
 			"Only reminders set in this room can be listed or deleted. Reminders set in other rooms can't be seen from here: they can be managed in their own room or on the web dashboard.",
 		Parameters: json.RawMessage(`{
@@ -119,6 +120,11 @@ func createReminder(ctx context.Context, roomID, sender, timeParam, message stri
 	}
 
 	id, err := remind.Create(ctx, rem)
+	if errors.Is(err, remind.ErrTooMany) {
+		return fmt.Sprintf("The reminder wasn't set: %s already has %d reminders waiting to go off, in all rooms together, "+
+			"which is the most one person can have. They can delete some first, here or on the web dashboard.",
+			sender, db.MaxPendingReminders), nil
+	}
 	if err != nil {
 		log.Error().Ctx(ctx).Err(err).
 			Str("room_id", roomID).

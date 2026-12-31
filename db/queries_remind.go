@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	pgx "github.com/jackc/pgx/v5"
@@ -26,11 +27,33 @@ func GetReminders(ctx context.Context) ([]Reminder, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByName[Reminder])
 }
 
+// MaxPendingReminders is how many reminders one person can have waiting to go off, in all rooms together.
+// It's no more than MaxListedReminders, so that the chat can list all of them.
+const MaxPendingReminders = 50
+
+// ErrTooManyReminders means the person already has MaxPendingReminders waiting to go off
+var ErrTooManyReminders = errors.New("too many reminders waiting to go off")
+
+// addingReminder is held while a reminder is counted and added. The calls of one round of tool calls run
+// at the same time, and would otherwise all count the reminders before any of them is added.
+var addingReminder sync.Mutex
+
+// AddReminder saves a reminder and returns its ID, or ErrTooManyReminders if its person has as many waiting
+// as they can
 func AddReminder(ctx context.Context, reminder Reminder) (int64, error) {
+	addingReminder.Lock()
+	defer addingReminder.Unlock()
+
 	var id int64
 	err := pool.QueryRow(ctx,
-		"INSERT INTO reminders (remind_time, user_id, room_id, message) VALUES ($1, $2, $3, $4) RETURNING id",
-		reminder.RemindTime, reminder.UserID, reminder.RoomID, reminder.Message).Scan(&id)
+		`INSERT INTO reminders (remind_time, user_id, room_id, message)
+		SELECT $1::timestamptz, $2::text, $3::text, $4::text
+		WHERE (SELECT count(*) FROM reminders WHERE user_id = $2::text AND remind_time > NOW()) < $5
+		RETURNING id`,
+		reminder.RemindTime, reminder.UserID, reminder.RoomID, reminder.Message, MaxPendingReminders).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrTooManyReminders
+	}
 	if err != nil {
 		log.Error().Ctx(ctx).Err(err).
 			Time("remind_time", reminder.RemindTime).

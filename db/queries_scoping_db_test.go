@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -343,5 +344,62 @@ func TestWebhooks(t *testing.T) {
 	}
 	if _, ok, _ := GetWebhook(ctx, "w1"); ok {
 		t.Error("a deleted webhook is still found")
+	}
+}
+
+// One person can have only so many reminders waiting, in all rooms together, even when they're all set at
+// once, as the calls of one round of tool calls are. Nobody else's count, nor those that went off.
+func TestReminderLimit(t *testing.T) {
+	useTestDatabase(t)
+	ctx := context.Background()
+	reminder := func(userID, roomID string, in time.Duration) Reminder {
+		return Reminder{RemindTime: time.Now().Add(in), UserID: userID, RoomID: roomID, Message: "water the plants"}
+	}
+	addReminder(t, bob, roomA, "sauna", time.Hour)
+	if _, err := pool.Exec(ctx, "INSERT INTO reminders (remind_time, user_id, room_id, message) VALUES (NOW() - INTERVAL '1 minute', $1, $2, 'gone off')",
+		alice, roomA); err != nil {
+		t.Fatal(err)
+	}
+
+	const extra = 14
+	var (
+		wg             sync.WaitGroup
+		mu             sync.Mutex
+		added, refused int
+	)
+	for i := range MaxPendingReminders + extra {
+		room := []string{roomA, roomB}[i%2]
+		wg.Go(func() {
+			_, err := AddReminder(ctx, reminder(alice, room, time.Hour))
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				added++
+			case errors.Is(err, ErrTooManyReminders):
+				refused++
+			default:
+				t.Errorf("AddReminder() failed: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if added != MaxPendingReminders || refused != extra {
+		t.Fatalf("%d reminders were added and %d refused, want %d and %d", added, refused, MaxPendingReminders, extra)
+	}
+
+	addReminder(t, bob, roomA, "dentist", time.Hour)
+
+	// Deleting one makes room for another
+	waiting, err := GetRemindersByUserID(ctx, alice)
+	if err != nil || len(waiting) != MaxPendingReminders {
+		t.Fatalf("Alice has %d reminders waiting, %v, want %d", len(waiting), err, MaxPendingReminders)
+	}
+	if _, err := DeleteReminder(ctx, ReminderScope{UserID: alice}, waiting[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	addReminder(t, alice, roomA, "dentist", time.Hour)
+	if _, err := AddReminder(ctx, reminder(alice, roomA, time.Hour)); !errors.Is(err, ErrTooManyReminders) {
+		t.Errorf("with the freed place taken again, AddReminder() = %v, want ErrTooManyReminders", err)
 	}
 }

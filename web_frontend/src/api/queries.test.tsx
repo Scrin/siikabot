@@ -156,6 +156,7 @@ describe('React Query Hooks', () => {
             message: 'Test',
           },
         ],
+        max_reminders: 50,
       })
 
       const { result } = renderHook(() => useReminders(), { wrapper: createWrapper() })
@@ -172,7 +173,7 @@ describe('React Query Hooks', () => {
     function renderWithList() {
       localStorage.setItem('siikabot_auth_token', 'valid-token')
       vi.mocked(client.fetchCurrentUser).mockResolvedValue({ user_id: '@alice:example.com', authorizations: { admin: false } })
-      vi.mocked(client.fetchReminders).mockResolvedValue({ reminders: [] })
+      vi.mocked(client.fetchReminders).mockResolvedValue({ reminders: [], max_reminders: 50 })
       return renderHook(() => ({ list: useReminders(), mutation: useDeleteReminder() }), {
         wrapper: createWrapper(),
       })

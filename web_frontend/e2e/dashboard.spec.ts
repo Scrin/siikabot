@@ -100,6 +100,7 @@ test("someone who logs in sees what's theirs, and none of the admin's cards", as
   const reminders = card(page, 'Reminders')
   await expect(reminders.getByText(world.texts.reminder)).toBeVisible()
   await expect(reminders.getByText(world.texts.roomName)).toBeVisible()
+  await expect(reminders.getByText('1 of the 50 reminders you can have waiting at once')).toBeVisible()
   const memories = card(page, 'Your memories')
   await expect(memories.getByText(world.texts.memory)).toBeVisible()
   await expect(memories.getByText(world.texts.dmMemory)).toBeVisible()

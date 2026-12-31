@@ -7,10 +7,11 @@ export const reminders: RemindersResponse = {
   "reminders": [
     {
       "id": 1,
-      "remind_time": "2026-11-24T12:37:52Z",
-      "room_id": "!GOZSIcCXzL-pF-QPwtEeUL2iYzdiskkGvHrFngmX2yc",
-      "room_name": "Room 3980cdd5",
-      "message": "reminder-TestAPIContract-68616096"
+      "remind_time": "2027-01-01T00:17:37Z",
+      "room_id": "!10rJN7O_a6Q4oACM_-sk_rHmbBmlOtxgLGk0WwqXUik",
+      "room_name": "Room fcd1e328",
+      "message": "reminder-TestAPIContract-b2dd2edd"
     }
-  ]
+  ],
+  "max_reminders": 50
 }

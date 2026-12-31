@@ -168,6 +168,87 @@ func TestToolLimit(t *testing.T) {
 	}
 }
 
+// manyCalls has the model ask for the same call hundreds of times over in every round, for as long as it may call
+// tools
+func manyCalls(tool, arguments, answer string) fakenet.Script {
+	round := 0
+	return func(req fakenet.ModelRequest) fakenet.Reply {
+		if !req.ToolsAllowed() {
+			return fakenet.Answer(answer)
+		}
+		round++
+		reply := fakenet.Reply{FinishReason: "tool_calls"}
+		for i := range 365 {
+			reply.ToolCalls = append(reply.ToolCalls, fakenet.CallTool(fmt.Sprintf("call-%d-%d", round, i), tool, arguments).ToolCalls...)
+		}
+		return reply
+	}
+}
+
+// However many calls the model asks for, a round runs 16 and a turn 64. The model is told about the rest in one
+// result a round, and is asked for its answer once the turn's calls are used up, with rounds still left.
+func TestToolCallLimit(t *testing.T) {
+	e := setUp(t)
+	t.Parallel()
+	alice := e.User(t, "alice")
+	room := e.Room(t, alice, nil)
+	e.Model.Script(t, room.ID.String(), manyCalls("get_time", `{"timezone":"UTC"}`, "final answer"))
+
+	if answer := room.WaitForBot(t, alice.Ask(t, room, "what time is it, 365 times over?")); answer.Body != "final answer" {
+		t.Errorf("past the limit on tool calls the bot answered %q", answer.Body)
+	}
+	turns := turnRequests(e, room)
+	if len(turns) != 5 {
+		t.Fatalf("the turn made %d requests, want one before each of its 4 rounds and one for the answer", len(turns))
+	}
+	for i, req := range turns {
+		run, refused := 0, 0
+		for _, result := range req.TurnToolResults() {
+			if strings.Contains(result, "This call wasn't run, nor were the 348 calls you made after it") {
+				refused++
+			} else {
+				run++
+			}
+		}
+		if run != i*16 || refused != i {
+			t.Errorf("after %d rounds the model was shown %d results and %d refusals, want %d and %d", i, run, refused, i*16, i)
+		}
+	}
+	eventually(t, "the turn's usage", func() bool {
+		return len(e.Query(t, "SELECT outcome FROM chat_usage WHERE room_id = $1", room.ID.String())) == 1
+	})
+	if rows := e.Query(t, "SELECT count(*) FROM chat_history WHERE room_id = $1 AND message_type = 'tool_call'", room.ID.String())[0]; rows != "68" {
+		t.Errorf("%s tool calls are stored, want the 64 that ran and a refused one for each round", rows)
+	}
+}
+
+// Asked for a reminder on every day of the year, the bot sets as many as one person can have and no more, and
+// says so to !remind too. Other people can still set theirs.
+func TestReminderLimit(t *testing.T) {
+	e := setUp(t)
+	t.Parallel()
+	alice, bob := e.User(t, "alice"), e.User(t, "bob")
+	room := e.Room(t, alice, []*User{bob})
+	text := marker(t, "daily")
+	e.Model.Script(t, room.ID.String(), manyCalls("manage_reminders",
+		fmt.Sprintf(`{"action":"create","time":"48h","message":%q}`, text), "set some of them"))
+
+	room.WaitForBotMessage(t, alice.Ask(t, room, "remind me about this on every day this year"), bodyContains("set some of them"))
+	if set := e.Query(t, "SELECT count(*) FROM reminders WHERE message = $1", text)[0]; set != "50" {
+		t.Errorf("%s reminders were set, want the 50 one person can have", set)
+	}
+	if !e.Model.Saw(room.ID.String(), alice.ID.String()+" already has 50 reminders waiting") {
+		t.Error("the model wasn't told that Alice has as many reminders as one person can")
+	}
+
+	if refused := room.WaitForBot(t, alice.Say(t, room, "!remind 1h one more")); !strings.Contains(refused.Body, "You already have 50 reminders") {
+		t.Errorf("past the limit, !remind answered %q", refused.Body)
+	}
+	if set := room.WaitForBot(t, bob.Say(t, room, "!remind 1h bob's own")); !strings.HasPrefix(set.Body, "Reminding") {
+		t.Errorf("Bob's !remind answered %q", set.Body)
+	}
+}
+
 // A model that keeps failing gets the room a failure message, not silence
 func TestModelFailure(t *testing.T) {
 	e := setUp(t)

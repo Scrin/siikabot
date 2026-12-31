@@ -63,8 +63,8 @@ func TestFailureMessage(t *testing.T) {
 	if got := failureMessage("turn_timeout", cfg); !strings.Contains(got, "after 3 minutes") {
 		t.Errorf("the timeout message doesn't say how long the turn had: %q", got)
 	}
-	if got := failureMessage("tool_limit", cfg); !strings.Contains(got, "the 5 rounds") {
-		t.Errorf("the tool limit message doesn't say how many rounds the turn had: %q", got)
+	if got := failureMessage("tool_limit", cfg); !strings.Contains(got, "the 5 rounds and 64 calls") {
+		t.Errorf("the tool limit message doesn't say how many rounds and calls the turn had: %q", got)
 	}
 }
 
