@@ -40,6 +40,22 @@ func TestMemoryResponsesSayWhereEachMemoryApplies(t *testing.T) {
 	}
 }
 
+// A memory says whether its person asked for it or the bot noticed it, and when the bot last revised it
+func TestMemoryResponsesSayWhereEachMemoryIsFrom(t *testing.T) {
+	created := time.Date(2026, 12, 14, 9, 30, 0, 0, time.UTC)
+	responses := memoryResponses([]db.UserMemory{
+		{ID: 1, Memory: "answer in Finnish", Source: db.MemoryRequested, CreatedAt: created, UpdatedAt: created},
+		{ID: 2, Memory: "prefers short answers", Source: db.MemoryNoticed, CreatedAt: created, UpdatedAt: created.Add(48 * time.Hour)},
+	}, nil)
+
+	if responses[0].Source != "requested" || responses[0].UpdatedAt != responses[0].CreatedAt {
+		t.Errorf("a requested memory reads as %#v", responses[0])
+	}
+	if responses[1].Source != "noticed" || responses[1].UpdatedAt != "2026-12-16T09:30:00Z" {
+		t.Errorf("a noticed memory reads as %#v", responses[1])
+	}
+}
+
 // A DM memory says so with an explicit null, rather than by leaving the field out
 func TestMemoryResponseEncodesADMMemoryAsNull(t *testing.T) {
 	encoded, err := json.Marshal(memoryResponses([]db.UserMemory{{ID: 1, Memory: "said in a DM"}}, nil)[0])

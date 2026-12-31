@@ -21,10 +21,10 @@ type dashboardWorld struct {
 	alice, bob *User
 	room, dm   *Room
 	roomName   string
-	// Texts to look for: Alice's reminder, her memories in the group room and the direct chat, the bot's memory
-	// of the group room, and the webhook's name
-	reminder, memory, dmMemory, roomMemory, webhookName string
-	webhookID                                           string
+	// Texts to look for: Alice's reminder, her memories in the group room and the direct chat, what the bot
+	// noticed about her in the group room, its memory of that room, and the webhook's name
+	reminder, memory, dmMemory, noticed, roomMemory, webhookName string
+	webhookID                                                    string
 	// The answers of the calls that made things, which the contract test keeps: the pass over the room, and the
 	// webhook as it was created and changed
 	reflected, webhookCreated, webhookUpdated json.RawMessage
@@ -39,7 +39,7 @@ func newDashboardWorld(t *testing.T, e *environment, admin *Dashboard) *dashboar
 	w.room = e.Room(t, w.alice, []*User{w.bob}, WithName(w.roomName))
 	w.dm = e.Room(t, w.alice, nil)
 	w.reminder, w.memory, w.dmMemory = marker(t, "reminder"), marker(t, "memory"), marker(t, "dm-memory")
-	w.roomMemory, w.webhookName = marker(t, "room-memory"), "Hook "+randomString()[:8]
+	w.noticed, w.roomMemory, w.webhookName = marker(t, "noticed"), marker(t, "room-memory"), "Hook "+randomString()[:8]
 
 	// Messages to count
 	w.bob.Say(t, w.room, "a first message to count")
@@ -69,6 +69,9 @@ func newDashboardWorld(t *testing.T, e *environment, admin *Dashboard) *dashboar
 	if code := admin.Call(t, http.MethodPost, "/api/admin/rooms/"+w.room.ID.String()+"/reflect", nil, &w.reflected); code != http.StatusOK {
 		t.Fatalf("asking for a pass gave %d", code)
 	}
+
+	e.Query(t, "INSERT INTO user_memory (user_id, memory, source, room_id) VALUES ($1, $2, 'noticed', $3) RETURNING id::text",
+		w.alice.ID.String(), w.noticed, w.room.ID.String())
 
 	// A webhook that has posted, and been renamed
 	token := randomString()

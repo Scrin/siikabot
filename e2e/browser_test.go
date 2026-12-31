@@ -115,7 +115,7 @@ func TestDashboardInABrowser(t *testing.T) {
 		"bob":        personIn(w.bob, w.room),
 		"admin":      personIn(e.admin, adminRoom),
 		"texts": map[string]string{
-			"reminder": w.reminder, "memory": w.memory, "dmMemory": w.dmMemory, "roomMemory": w.roomMemory,
+			"reminder": w.reminder, "memory": w.memory, "dmMemory": w.dmMemory, "noticed": w.noticed, "roomMemory": w.roomMemory,
 			"roomName": w.roomName, "webhookName": w.webhookName,
 			"model": e.Query(t, "SELECT model FROM chat_config ORDER BY id DESC LIMIT 1")[0],
 		},

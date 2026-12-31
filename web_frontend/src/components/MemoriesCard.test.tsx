@@ -17,6 +17,19 @@ vi.mock('../hooks/useReducedMotion', () => ({
 
 const createdAt = '2026-09-25T14:02:00Z'
 
+/** A memory the person asked for, saved in a direct chat */
+function memory(overrides: Partial<MemoryResponse> = {}): MemoryResponse {
+  return {
+    id: 1,
+    memory: 'likes tea',
+    source: 'requested',
+    room_id: null,
+    created_at: createdAt,
+    updated_at: createdAt,
+    ...overrides,
+  }
+}
+
 function mockMemories(memories: MemoryResponse[]) {
   vi.mocked(queries.useMemories).mockReturnValue({
     isLoading: false,
@@ -74,7 +87,7 @@ describe('MemoriesCard', () => {
 
   describe('where a memory is used', () => {
     it('should say a memory saved in a direct chat is used in direct chats only', () => {
-      mockMemories([{ id: 1, memory: 'likes tea', room_id: null, created_at: createdAt }])
+      mockMemories([memory()])
 
       render(<MemoriesCard />)
       expect(screen.getByText('likes tea')).toBeInTheDocument()
@@ -84,13 +97,12 @@ describe('MemoriesCard', () => {
 
     it('should name the room a group memory is known in, to anyone there, along with direct chats', () => {
       mockMemories([
-        {
+        memory({
           id: 2,
           memory: 'prefers metric units',
           room_id: '!group:example.com',
           room_name: 'Siika HQ',
-          created_at: createdAt,
-        },
+        }),
       ])
 
       render(<MemoriesCard />)
@@ -102,7 +114,7 @@ describe('MemoriesCard', () => {
 
     it('should show the room ID when the room has no name', () => {
       mockMemories([
-        { id: 3, memory: 'owes Bob a coffee', room_id: '!unnamed:example.com', created_at: createdAt },
+        memory({ id: 3, memory: 'owes Bob a coffee', room_id: '!unnamed:example.com' }),
       ])
 
       render(<MemoriesCard />)
@@ -111,7 +123,7 @@ describe('MemoriesCard', () => {
     })
 
     it('should explain how memories are scoped', () => {
-      mockMemories([{ id: 1, memory: 'likes tea', room_id: null, created_at: createdAt }])
+      mockMemories([memory()])
 
       render(<MemoriesCard />)
       expect(
@@ -121,20 +133,51 @@ describe('MemoriesCard', () => {
     })
   })
 
+  describe('where a memory is from', () => {
+    it('should mark what the bot noticed on its own, and say when it revised it', () => {
+      mockMemories([
+        memory({ memory: 'prefers short answers', source: 'noticed', updated_at: '2026-10-02T08:15:00Z' }),
+      ])
+
+      render(<MemoriesCard />)
+      expect(screen.getByText('Noticed by the bot')).toBeInTheDocument()
+      expect(screen.getByText(/· revised/)).toBeInTheDocument()
+    })
+
+    it('should not mark what the person asked for', () => {
+      mockMemories([memory()])
+
+      render(<MemoriesCard />)
+      expect(screen.queryByText('Noticed by the bot')).not.toBeInTheDocument()
+      expect(screen.queryByText(/· revised/)).not.toBeInTheDocument()
+    })
+
+    it('should explain that the bot notices things, and that it can be asked not to', () => {
+      mockMemories([memory()])
+
+      render(<MemoriesCard />)
+      expect(screen.getByText(/the bot notices things about you from what you write/)).toBeInTheDocument()
+      expect(screen.getByText(/ask it not to in the room or direct chat in question/)).toBeInTheDocument()
+    })
+  })
+
   describe('clearing', () => {
     // Clearing from a group room only clears that room's memories. Clearing here clears every
     // memory, wherever it was saved, so the confirmation says so.
     it('should warn that clearing all removes memories in every room', async () => {
       const user = userEvent.setup()
       mockMemories([
-        { id: 1, memory: 'likes tea', room_id: null, created_at: createdAt },
-        { id: 2, memory: 'prefers metric units', room_id: '!group:example.com', created_at: createdAt },
+        memory(),
+        memory({ id: 2, memory: 'prefers metric units', room_id: '!group:example.com' }),
       ])
 
       render(<MemoriesCard />)
       await user.click(screen.getByText('Clear all'))
 
-      expect(screen.getByText('Clear all, in every room?')).toBeInTheDocument()
+      expect(screen.getByText(/Clear all, in every room\?/)).toBeInTheDocument()
+      expect(
+        screen.getByText(/also clears requests not to remember something/)
+      ).toBeInTheDocument()
     })
   })
 })

@@ -25,6 +25,8 @@ interface World {
     /** Alice's memories, saved in the group room and in her direct chat with the bot */
     memory: string
     dmMemory: string
+    /** What the bot noticed about Alice in the group room */
+    noticed: string
     /** What the bot remembers about the group room */
     roomMemory: string
     roomName: string
@@ -101,6 +103,8 @@ test("someone who logs in sees what's theirs, and none of the admin's cards", as
   const memories = card(page, 'Your memories')
   await expect(memories.getByText(world.texts.memory)).toBeVisible()
   await expect(memories.getByText(world.texts.dmMemory)).toBeVisible()
+  await expect(memories.getByText(world.texts.noticed)).toBeVisible()
+  await expect(memories.getByText('Noticed by the bot')).toHaveCount(1)
 
   // A room's stats open under it, with the people who talk the most
   const rooms = card(page, 'Rooms')

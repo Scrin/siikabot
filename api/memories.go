@@ -15,12 +15,17 @@ import (
 type MemoryResponse struct {
 	ID     int64  `json:"id"`
 	Memory string `json:"memory"`
+	// Source is requested for something the person asked the bot to remember, and noticed for something it
+	// noticed about them on its own
+	Source string `json:"source"`
 	// RoomID is the group room the memory was saved in, which is where it is used along with
 	// direct chats. It is null for a memory saved in a direct chat, which is used in direct chats
 	// only.
 	RoomID    *string `json:"room_id"`
 	RoomName  string  `json:"room_name,omitempty"`
 	CreatedAt string  `json:"created_at"`
+	// UpdatedAt is when the bot last revised a noticed memory, the same as CreatedAt if it hasn't
+	UpdatedAt string `json:"updated_at"`
 }
 
 // MemoriesResponse is the response for the memories endpoint
@@ -71,8 +76,10 @@ func memoryResponses(memories []db.UserMemory, roomName func(roomID string) stri
 		responses[i] = MemoryResponse{
 			ID:        mem.ID,
 			Memory:    mem.Memory,
+			Source:    mem.Source,
 			RoomID:    mem.RoomID,
 			CreatedAt: mem.CreatedAt.UTC().Format(time.RFC3339),
+			UpdatedAt: mem.UpdatedAt.UTC().Format(time.RFC3339),
 		}
 		if mem.RoomID == nil {
 			continue

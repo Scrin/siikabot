@@ -6,17 +6,30 @@ import type { MemoriesResponse } from '../types'
 export const memories: MemoriesResponse = {
   "memories": [
     {
+      "id": 3,
+      "memory": "noticed-TestAPIContract-19ac7ddd",
+      "source": "noticed",
+      "room_id": "!xYnnQJhmXzTt78700t8Siyja1qqKkQB-I5A-0oHan3c",
+      "room_name": "Room 642da561",
+      "created_at": "2026-12-31T16:28:59Z",
+      "updated_at": "2026-12-31T16:28:59Z"
+    },
+    {
       "id": 2,
-      "memory": "dm-memory-TestAPIContract-862efe16",
+      "memory": "dm-memory-TestAPIContract-648c7d6b",
+      "source": "requested",
       "room_id": null,
-      "created_at": "2026-11-24T11:37:54Z"
+      "created_at": "2026-12-31T16:28:59Z",
+      "updated_at": "2026-12-31T16:28:59Z"
     },
     {
       "id": 1,
-      "memory": "memory-TestAPIContract-6b2f5016",
-      "room_id": "!GOZSIcCXzL-pF-QPwtEeUL2iYzdiskkGvHrFngmX2yc",
-      "room_name": "Room 3980cdd5",
-      "created_at": "2026-11-24T11:37:52Z"
+      "memory": "memory-TestAPIContract-bcf6a8f8",
+      "source": "requested",
+      "room_id": "!xYnnQJhmXzTt78700t8Siyja1qqKkQB-I5A-0oHan3c",
+      "room_name": "Room 642da561",
+      "created_at": "2026-12-31T16:28:57Z",
+      "updated_at": "2026-12-31T16:28:57Z"
     }
   ]
 }

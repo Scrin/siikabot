@@ -87,6 +87,8 @@ export interface RoomMembersResponse {
 export interface MemoryResponse {
   id: number
   memory: string
+  /** Whether the person asked the bot to remember it, or the bot noticed it about them on its own */
+  source: 'requested' | 'noticed'
   /**
    * The group room the memory was saved in, which is where it is used along with direct chats.
    * Null for a memory saved in a direct chat, which is used in direct chats only.
@@ -94,6 +96,8 @@ export interface MemoryResponse {
   room_id: string | null
   room_name?: string
   created_at: string
+  /** When the bot last revised a noticed memory, the same as created_at if it hasn't */
+  updated_at: string
 }
 
 export interface MemoriesResponse {

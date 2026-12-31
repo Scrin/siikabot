@@ -81,7 +81,9 @@ export function MemoriesCard() {
               animate={{ opacity: 1, x: 0 }}
               exit={prefersReducedMotion ? {} : { opacity: 0, x: 10 }}
             >
-              <span className="text-xs text-slate-400">Clear all, in every room?</span>
+              <span className="text-xs text-slate-400">
+                Clear all, in every room? This also clears requests not to remember something.
+              </span>
               <motion.button
                 className="border border-rose-500/50 bg-rose-500/20 px-3 py-1 font-mono text-xs text-rose-300 transition-all hover:bg-rose-500/30 disabled:cursor-not-allowed disabled:opacity-50"
                 onClick={handleClearAll}
@@ -123,6 +125,11 @@ export function MemoriesCard() {
         </p>
       )}
 
+      <p className="text-xs text-slate-500">
+        Besides what you ask it to remember, the bot notices things about you from what you write to
+        it, such as how you like to be answered. If you would rather it didn't, ask it not to in the
+        room or direct chat in question.
+      </p>
       <p className="text-xs text-slate-500">
         A memory saved in a group room is known to the bot there, whoever is talking to it, and in
         your direct chats with it. One saved in a direct chat is only used in direct chats. Only you
@@ -197,10 +204,24 @@ function MemoryItem({ memory }: MemoryItemProps) {
       <div className="space-y-2">
         <p className="whitespace-pre-wrap text-sm text-slate-200">{memory.memory}</p>
 
+        {memory.source === 'noticed' && (
+          <span className="inline-block border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-xs text-cyan-300">
+            Noticed by the bot
+          </span>
+        )}
+
         <MemoryScope memory={memory} />
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="font-mono text-xs text-purple-400">{formattedDate}</span>
+          <span className="font-mono text-xs text-purple-400">
+            {formattedDate}
+            {memory.updated_at !== memory.created_at && (
+              <span className="text-slate-500">
+                {' '}
+                · revised {formatDateTime(new Date(memory.updated_at))}
+              </span>
+            )}
+          </span>
 
           <AnimatePresence mode="wait">
             {showDeleteConfirm ? (
