@@ -44,6 +44,8 @@ type StatCounts struct {
 	Edits             int `db:"edit_count"`
 	// BotMessages are the messages of any kind the bot's chat took as addressed to it
 	BotMessages int `db:"bot_message_count"`
+	// Commands are the text messages that were a command to the bot, such as !remind
+	Commands int `db:"command_count"`
 }
 
 // IsMessage reports whether these count a message of any kind, rather than a reaction or an edit alone
@@ -79,6 +81,7 @@ func (c *StatCounts) Add(other StatCounts) {
 	c.ReactionsReceived += other.ReactionsReceived
 	c.Edits += other.Edits
 	c.BotMessages += other.BotMessages
+	c.Commands += other.Commands
 }
 
 // TextCounts counts a text message, the way every message statistic does
@@ -206,8 +209,8 @@ func AddPersonStats(ctx context.Context, roomID, userID string, at time.Time, co
 		INSERT INTO person_daily_stats AS s (room_id, user_id, stat_date, message_count, word_count, character_count,
 			reply_count, thread_count, link_count, question_count, image_count, video_count, audio_count, file_count,
 			sticker_count, reaction_count, reaction_received_count, edit_count, emoji_count, emote_count, bot_message_count,
-			longest_message, conversation_start_count, reply_received_count)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+			longest_message, conversation_start_count, reply_received_count, command_count)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
 		ON CONFLICT (room_id, stat_date, user_id) DO UPDATE SET
 			message_count = s.message_count + excluded.message_count,
 			word_count = s.word_count + excluded.word_count,
@@ -229,11 +232,12 @@ func AddPersonStats(ctx context.Context, roomID, userID string, at time.Time, co
 			bot_message_count = s.bot_message_count + excluded.bot_message_count,
 			longest_message = GREATEST(s.longest_message, excluded.longest_message),
 			conversation_start_count = s.conversation_start_count + excluded.conversation_start_count,
-			reply_received_count = s.reply_received_count + excluded.reply_received_count
+			reply_received_count = s.reply_received_count + excluded.reply_received_count,
+			command_count = s.command_count + excluded.command_count
 	`, roomID, userID, day, counts.Messages, counts.Words, counts.Characters, counts.Replies, counts.ThreadMessages,
 		counts.Links, counts.Questions, counts.Images, counts.Videos, counts.Audio, counts.Files, counts.Stickers,
 		counts.Reactions, counts.ReactionsReceived, counts.Edits, counts.Emoji, counts.Emotes, counts.BotMessages,
-		counts.LongestMessage, counts.ConversationStarts, counts.RepliesReceived)
+		counts.LongestMessage, counts.ConversationStarts, counts.RepliesReceived, counts.Commands)
 	if err != nil {
 		log.Error().Ctx(ctx).Err(err).
 			Str("room_id", roomID).
@@ -305,7 +309,8 @@ func GetPeriodStats(ctx context.Context, roomID string, from, to time.Time) ([]P
 			SUM(bot_message_count) AS bot_message_count,
 			MAX(longest_message) AS longest_message,
 			SUM(conversation_start_count) AS conversation_start_count,
-			SUM(reply_received_count) AS reply_received_count
+			SUM(reply_received_count) AS reply_received_count,
+			SUM(command_count) AS command_count
 		FROM days
 		GROUP BY user_id
 		ORDER BY user_id

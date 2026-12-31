@@ -61,15 +61,29 @@ type turnStats struct {
 	promptTokens     int
 	completionTokens int
 	cachedTokens     int
+	cacheWriteTokens int
+	reasoningTokens  int
 	cost             costTotal
-	toolsCalled      []string
+	// modelCalls is how many calls to the model there were, and failedModelCalls how many of them gave no
+	// response in any of their attempts
+	modelCalls       int
+	failedModelCalls int
+	// toolsCalled is the tools the model asked for, by the names it gave
+	toolsCalled []string
+	// toolsRun and toolsFailed are the tool of each call that was run, and of each that failed
+	toolsRun    []string
+	toolsFailed []string
+	// answerCharacters is how long the answer was
+	answerCharacters int
 	outcome          string
 }
 
 // recordModelCall adds the cost and duration of one API call to the turn
 func (s *turnStats) recordModelCall(resp *llm.ChatResponse, elapsed time.Duration) {
 	s.modelDuration += elapsed
+	s.modelCalls++
 	if resp == nil {
+		s.failedModelCalls++
 		return
 	}
 	s.cost.add(resp.Usage)
@@ -79,6 +93,8 @@ func (s *turnStats) recordModelCall(resp *llm.ChatResponse, elapsed time.Duratio
 	s.promptTokens += resp.Usage.PromptTokens
 	s.completionTokens += resp.Usage.CompletionTokens
 	s.cachedTokens += resp.Usage.CachedPromptTokens()
+	s.cacheWriteTokens += resp.Usage.CacheWriteTokens()
+	s.reasoningTokens += resp.Usage.ReasoningTokens()
 }
 
 // costTotal adds up what the model calls of a turn or a pass cost, as the API reported it in each
@@ -114,6 +130,16 @@ func (c costTotal) known() bool {
 	return c.priced > 0 && c.unpriced == 0 && !c.mixed
 }
 
+// addTo puts the costs in a usage record: the sum of those reported, and how many calls answered without a cost
+// that's in it. Costs in more than one currency have no sum, so none of those calls is in it.
+func (c costTotal) addTo(usage *db.ChatUsage) {
+	if c.priced == 0 || c.mixed {
+		usage.UnpricedCalls = c.priced + c.unpriced
+		return
+	}
+	usage.Cost, usage.CostCurrency, usage.UnpricedCalls = &c.amount, &c.currency, c.unpriced
+}
+
 // logTo adds the total to a log entry when it's known. When some calls reported a cost but the total
 // still isn't known, it says why. An API that reports no costs at all adds nothing.
 func (c costTotal) logTo(event *zerolog.Event) *zerolog.Event {
@@ -140,10 +166,16 @@ func (c costTotal) spanAttributes(prefix string) []attribute.KeyValue {
 }
 
 // recordToolExecution adds a round of tool execution to the turn
-func (s *turnStats) recordToolExecution(toolCalls []llm.ToolCall, elapsed time.Duration) {
+func (s *turnStats) recordToolExecution(toolCalls []llm.ToolCall, responses []llm.ToolResponse, elapsed time.Duration) {
 	s.toolDuration += elapsed
 	for _, call := range toolCalls {
 		s.toolsCalled = append(s.toolsCalled, call.Function.Name)
+	}
+	for _, response := range responses {
+		s.toolsRun = append(s.toolsRun, response.Tool)
+		if response.Failed {
+			s.toolsFailed = append(s.toolsFailed, response.Tool)
+		}
 	}
 }
 
@@ -170,7 +202,7 @@ func (s *turnStats) finish(ctx context.Context, roomID, sender, model string, to
 	persistCtx, cancel := persistContext(ctx)
 	defer cancel()
 
-	if err := db.SaveChatUsage(persistCtx, db.ChatUsage{
+	usage := db.ChatUsage{
 		Kind:               db.UsageTurn,
 		RoomID:             roomID,
 		UserID:             sender,
@@ -178,10 +210,22 @@ func (s *turnStats) finish(ctx context.Context, roomID, sender, model string, to
 		PromptTokens:       s.promptTokens,
 		CompletionTokens:   s.completionTokens,
 		CachedPromptTokens: s.cachedTokens,
+		CacheWriteTokens:   s.cacheWriteTokens,
+		ReasoningTokens:    s.reasoningTokens,
 		ToolIterations:     s.iterations,
+		ModelCalls:         s.modelCalls,
+		FailedModelCalls:   s.failedModelCalls,
+		ToolsCalled:        s.toolsRun,
+		ToolsFailed:        s.toolsFailed,
+		Images:             s.turnImages,
+		AnswerCharacters:   s.answerCharacters,
 		DurationMS:         int(totalDuration.Milliseconds()),
+		ModelDurationMS:    int(s.modelDuration.Milliseconds()),
+		ToolDurationMS:     int(s.toolDuration.Milliseconds()),
 		Outcome:            s.outcome,
-	}); err != nil {
+	}
+	s.cost.addTo(&usage)
+	if err := db.SaveChatUsage(persistCtx, usage); err != nil {
 		// Already logged. Accounting is best-effort and must never fail a turn.
 		_ = err
 	}

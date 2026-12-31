@@ -538,6 +538,7 @@ func (p *pass) run(ctx context.Context) {
 
 	// The model call, traced by the API client, with a gateway's own spans below it when it traces
 	maxTokens := max(p.cfg.MaxResponseTokens, minReflectionTokens)
+	callStart := time.Now()
 	resp, err := llm.SendChatRequest(ctx, llm.ChatRequest{
 		Model: p.cfg.Model,
 		Messages: []llm.Message{
@@ -557,6 +558,7 @@ func (p *pass) run(ctx context.Context) {
 		Attempts: p.cfg.ModelAttempts,
 	})
 	usage := reflectionUsage(roomID, p.cfg.Model, resp)
+	usage.ModelDurationMS = int(time.Since(callStart).Milliseconds())
 	p.span.SetAttributes(
 		attribute.Int("siikabot.room_memory.prompt_tokens", usage.PromptTokens),
 		attribute.Int("siikabot.room_memory.completion_tokens", usage.CompletionTokens),
@@ -920,14 +922,23 @@ func traceIDOf(ctx context.Context) *string {
 	return &id
 }
 
-// reflectionUsage is the chat_usage record of a pass, with the tokens its model call used, if it got
-// a response
+// reflectionUsage is the chat_usage record of a pass, with the tokens its model call used and what it cost, if
+// it got a response
 func reflectionUsage(roomID, model string, resp *llm.ChatResponse) db.ChatUsage {
-	usage := db.ChatUsage{Kind: db.UsageReflection, RoomID: roomID, UserID: config.UserID, Model: model}
-	if resp != nil && resp.Usage != nil {
+	usage := db.ChatUsage{Kind: db.UsageReflection, RoomID: roomID, UserID: config.UserID, Model: model, ModelCalls: 1}
+	if resp == nil {
+		usage.FailedModelCalls = 1
+		return usage
+	}
+	var cost costTotal
+	cost.add(resp.Usage)
+	cost.addTo(&usage)
+	if resp.Usage != nil {
 		usage.PromptTokens = resp.Usage.PromptTokens
 		usage.CompletionTokens = resp.Usage.CompletionTokens
 		usage.CachedPromptTokens = resp.Usage.CachedPromptTokens()
+		usage.CacheWriteTokens = resp.Usage.CacheWriteTokens()
+		usage.ReasoningTokens = resp.Usage.ReasoningTokens()
 	}
 	return usage
 }

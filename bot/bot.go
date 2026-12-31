@@ -146,6 +146,8 @@ func handleTextEvent(ctx context.Context, evt *event.Event) {
 	routedToChat := handled == constants.CommandMention || handled == constants.CommandReply
 	if routedToChat {
 		countToBot(ctx, evt, attrs, arrived)
+	} else if handled != "" {
+		countCommand(ctx, evt, attrs, arrived)
 	}
 	if !routedToChat && !isEdit {
 		if err := db.CountUnseenMessage(ctx, evt.RoomID.String()); err != nil {

@@ -67,7 +67,15 @@ type ToolRegistry struct {
 type ToolResponse struct {
 	ToolCallID string
 	Response   string
+	// Tool is the tool that was called, UnknownTool for one that doesn't exist
+	Tool string
+	// Failed is whether the call failed, rather than gave a result
+	Failed bool
 }
+
+// UnknownTool stands for any tool that doesn't exist. The model names the tool it calls, so the name could be
+// anything.
+const UnknownTool = "unknown"
 
 // NewToolRegistry creates a new tool registry
 func NewToolRegistry() *ToolRegistry {
@@ -162,6 +170,8 @@ func (r *ToolRegistry) HandleToolCallsIndividually(ctx context.Context, toolCall
 					responses = append(responses, ToolResponse{
 						ToolCallID: currentCall.ID,
 						Response:   fmt.Sprintf("Tool %s failed unexpectedly", currentCall.Function.Name),
+						Tool:       currentCall.Function.Name,
+						Failed:     true,
 					})
 					mu.Unlock()
 				}
@@ -174,12 +184,14 @@ func (r *ToolRegistry) HandleToolCallsIndividually(ctx context.Context, toolCall
 					Msg("Unknown tool called")
 				span.SetStatus(codes.Error, "unknown tool")
 				// The model names the tool, so the name isn't a label: it could be anything
-				metrics.RecordToolCall("unknown", false)
+				metrics.RecordToolCall(UnknownTool, false)
 
 				mu.Lock()
 				responses = append(responses, ToolResponse{
 					ToolCallID: currentCall.ID,
 					Response:   fmt.Sprintf("Unknown tool: %s", currentCall.Function.Name),
+					Tool:       UnknownTool,
+					Failed:     true,
 				})
 				mu.Unlock()
 				return
@@ -208,6 +220,8 @@ func (r *ToolRegistry) HandleToolCallsIndividually(ctx context.Context, toolCall
 				responses = append(responses, ToolResponse{
 					ToolCallID: currentCall.ID,
 					Response:   fmt.Sprintf("Error executing %s: %s", currentCall.Function.Name, err.Error()),
+					Tool:       currentCall.Function.Name,
+					Failed:     true,
 				})
 			} else {
 				log.Debug().Ctx(ctx).
@@ -222,6 +236,7 @@ func (r *ToolRegistry) HandleToolCallsIndividually(ctx context.Context, toolCall
 				responses = append(responses, ToolResponse{
 					ToolCallID: currentCall.ID,
 					Response:   response,
+					Tool:       currentCall.Function.Name,
 				})
 			}
 		}()

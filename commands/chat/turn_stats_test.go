@@ -1,9 +1,11 @@
 package chat
 
 import (
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/Scrin/siikabot/db"
 	"github.com/Scrin/siikabot/llm"
 )
 
@@ -108,16 +110,22 @@ func TestTurnStatsRecordsToolExecution(t *testing.T) {
 	stats.recordToolExecution([]llm.ToolCall{
 		{Function: llm.ToolFunction{Name: "get_weather"}},
 		{Function: llm.ToolFunction{Name: "get_time"}},
-	}, 4*time.Second)
+	}, []llm.ToolResponse{{Tool: "get_weather"}, {Tool: "get_time", Failed: true}}, 4*time.Second)
 	stats.recordToolExecution([]llm.ToolCall{
 		{Function: llm.ToolFunction{Name: "web_search"}},
-	}, time.Second)
+	}, []llm.ToolResponse{{Tool: llm.UnknownTool, Failed: true}}, time.Second)
 
 	if stats.toolDuration != 5*time.Second {
 		t.Errorf("expected 5s of tool time, got %s", stats.toolDuration)
 	}
 	if len(stats.toolsCalled) != 3 {
 		t.Errorf("expected 3 tools recorded, got %v", stats.toolsCalled)
+	}
+	if want := []string{"get_weather", "get_time", llm.UnknownTool}; !slices.Equal(stats.toolsRun, want) {
+		t.Errorf("the tools run are %v, want %v", stats.toolsRun, want)
+	}
+	if want := []string{"get_time", llm.UnknownTool}; !slices.Equal(stats.toolsFailed, want) {
+		t.Errorf("the tools that failed are %v, want %v", stats.toolsFailed, want)
 	}
 }
 
@@ -210,5 +218,43 @@ func TestPromptCompositionCoversEveryPart(t *testing.T) {
 				t.Errorf("%s is not counted in the total: got %d", tc.name, got)
 			}
 		})
+	}
+}
+
+// What is stored of the costs is the sum of the ones that add up, and how many calls aren't in it
+func TestCostsInTheUsageRecord(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		calls        []*llm.ChatResponse
+		wantCost     float64
+		wantCurrency string
+		wantUnpriced int
+		wantFailed   int
+	}{
+		{"every call priced", []*llm.ChatResponse{costed(0.25, "EUR"), costed(0.5, "EUR")}, 0.75, "EUR", 0, 0},
+		{"free", []*llm.ChatResponse{costed(0, "USD")}, 0, "USD", 0, 0},
+		{"partly priced", []*llm.ChatResponse{costed(0.25, "USD"), {}}, 0.25, "USD", 1, 0},
+		{"a failed call", []*llm.ChatResponse{costed(0.25, "USD"), nil}, 0.25, "USD", 0, 1},
+		{"no costs", []*llm.ChatResponse{{}, {}}, 0, "", 2, 0},
+		{"two currencies", []*llm.ChatResponse{costed(0.25, "USD"), costed(0.25, "EUR")}, 0, "", 2, 0},
+		{"no calls", nil, 0, "", 0, 0},
+	} {
+		stats := &turnStats{}
+		for _, call := range tt.calls {
+			stats.recordModelCall(call, time.Second)
+		}
+		var usage db.ChatUsage
+		stats.cost.addTo(&usage)
+
+		if tt.wantCurrency == "" {
+			if usage.Cost != nil || usage.CostCurrency != nil {
+				t.Errorf("%s: an unknown cost is stored as %v", tt.name, *usage.Cost)
+			}
+		} else if usage.Cost == nil || usage.CostCurrency == nil || *usage.Cost != tt.wantCost || *usage.CostCurrency != tt.wantCurrency {
+			t.Errorf("%s: stored as %+v, want %v %s", tt.name, usage, tt.wantCost, tt.wantCurrency)
+		}
+		if usage.UnpricedCalls != tt.wantUnpriced || stats.failedModelCalls != tt.wantFailed || stats.modelCalls != len(tt.calls) {
+			t.Errorf("%s: %d unpriced, %d failed of %d calls", tt.name, usage.UnpricedCalls, stats.failedModelCalls, stats.modelCalls)
+		}
 	}
 }

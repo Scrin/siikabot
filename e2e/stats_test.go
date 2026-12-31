@@ -185,12 +185,46 @@ func TestDetailedStatsLeaveTheBotOut(t *testing.T) {
 	alice.Reply(t, room, answer.ID, "thanks")
 	alice.Say(t, room, "nothing to do with it")
 	room.WaitForBot(t, alice.Say(t, room, "!stats"))
-	waitForCounts(t, e, room, alice, "message_count, reaction_count, bot_message_count", "4 1 2")
+	waitForCounts(t, e, room, alice, "message_count, reaction_count, bot_message_count, command_count", "4 1 2 1")
 	eventually(t, "the reaction to count for the room", func() bool {
 		return e.Query(t, "SELECT coalesce(sum(bot_reaction_count), 0)::text FROM room_daily_stats WHERE room_id = $1", room.ID.String())[0] == "1"
 	})
 	settle(t, e, room, alice)
 	if rows := e.Query(t, "SELECT count(*) FROM person_daily_stats WHERE room_id = $1 AND user_id = $2", room.ID.String(), e.botID.String())[0]; rows != "0" {
 		t.Error("the bot has stats of its own")
+	}
+}
+
+// Every turn is recorded with what it cost and did, for whoever asked, and the days' totals have it once the bot has
+// worked them out, as it does when it starts
+func TestChatUsageIsRecorded(t *testing.T) {
+	e := setUp(t)
+	alice := e.User(t, "alice")
+	room := e.Room(t, alice, nil)
+	e.Model.Script(t, room.ID.String(), toolThenAnswer("get_time", `{"timezone":"Europe/Helsinki"}`, "noon"))
+	room.WaitForBot(t, alice.Ask(t, room, "what time is it?"))
+
+	recorded := func(what, query, want string) {
+		t.Helper()
+		var got []string
+		eventually(t, what, func() bool {
+			got = e.Query(t, query, room.ID.String())
+			return len(got) == 1
+		})
+		if got[0] != want {
+			t.Errorf("%s: %q, want %q", what, got[0], want)
+		}
+	}
+	recorded("the turn's usage", `SELECT concat_ws(' ', user_id, model_call_count, failed_model_call_count, round(cost::numeric, 6), cost_currency,
+		unpriced_call_count, tools_called::text, tools_failed::text, answer_character_count) FROM chat_usage WHERE room_id = $1`,
+		alice.ID.String()+" 2 0 0.000200 USD 0 {get_time} {} 4")
+
+	e.StopBot(t)
+	e.StartBot(t)
+	recorded("the day's usage", `SELECT concat_ws(' ', user_id, kind, outcome, cost_currency, turn_count, unknown_cost_count,
+		round(cost::numeric, 6), prompt_tokens, tool_call_count) FROM chat_daily_usage WHERE room_id = $1`,
+		alice.ID.String()+" turn ok USD 1 0 0.000200 200 1")
+	if calls := e.Query(t, "SELECT SUM(call_count)::text FROM chat_daily_tool_usage WHERE tool = 'get_time'"); len(calls) != 1 || calls[0] == "0" {
+		t.Errorf("the day's calls of get_time are %q", calls)
 	}
 }

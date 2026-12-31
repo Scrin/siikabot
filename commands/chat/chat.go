@@ -97,6 +97,11 @@ func Init(ctx context.Context) {
 		ticker := time.NewTicker(1 * time.Hour)
 		defer ticker.Stop()
 
+		// The day's totals so far, and at the first start with them, those of every day there still is usage of
+		tracing.Run(ctx, tracer, "chat.daily_usage", func(ctx context.Context) {
+			_ = db.UpdateDailyChatUsage(ctx, chatUsageRetention)
+		})
+
 		for {
 			select {
 			case <-ctx.Done():
@@ -125,9 +130,14 @@ func cleanupChatHistory(ctx context.Context) {
 	}
 }
 
-// cleanupChatUsage removes old usage accounting records. Kept far longer than the chat history
-// itself, since the point of the accounting is to show trends over weeks.
+// cleanupChatUsage removes old usage accounting records, once they are in the days' totals, which are kept
+// for good. Kept far longer than the chat history itself, since the point of the accounting is to show
+// trends over weeks.
 func cleanupChatUsage(ctx context.Context) {
+	if err := db.UpdateDailyChatUsage(ctx, chatUsageRetention); err != nil {
+		// Already logged. What isn't in the totals yet has to stay.
+		return
+	}
 	count, err := db.CleanupOldChatUsage(ctx, chatUsageRetention)
 	if err != nil {
 		log.Error().Ctx(ctx).Err(err).Msg("Failed to clean up old chat usage")

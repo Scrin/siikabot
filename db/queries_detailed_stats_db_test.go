@@ -31,7 +31,7 @@ func TestPeriodStats(t *testing.T) {
 	// Every count differs, so that one stored in another's column shows
 	all := StatCounts{Messages: 1, Words: 2, Characters: 3, Replies: 4, ThreadMessages: 5, Links: 6, Questions: 7, Images: 8,
 		Videos: 9, Audio: 10, Files: 11, Stickers: 12, Reactions: 13, ReactionsReceived: 14, Edits: 15,
-		Emoji: 16, Emotes: 17, BotMessages: 18, LongestMessage: 19, ConversationStarts: 20,
+		Emoji: 16, Emotes: 17, BotMessages: 18, Commands: 23, LongestMessage: 19, ConversationStarts: 20,
 		RepliesReceived: 21}
 	add("!room:x", "@alice:x", "2026-12-31", all)
 	add("!room:x", "@alice:x", "2027-01-01", all)
@@ -58,7 +58,7 @@ func TestPeriodStats(t *testing.T) {
 			t.Errorf("person %d is %+v, want %+v", i+1, people[i], want[i])
 		}
 	}
-	if twice.Edits != 30 || twice.Emoji != 32 || twice.Emotes != 34 || twice.BotMessages != 36 ||
+	if twice.Edits != 30 || twice.Emoji != 32 || twice.Emotes != 34 || twice.BotMessages != 36 || twice.Commands != 46 ||
 		twice.ConversationStarts != 40 || twice.RepliesReceived != 42 || twice.LongestMessage != 19 || twice.Media() != 2*(8+9+10+11) {
 		t.Errorf("the counts add up to %+v", twice)
 	}

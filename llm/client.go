@@ -136,6 +136,13 @@ type Choice struct {
 // else in the response needs it.
 type PromptTokensDetails struct {
 	CachedTokens int `json:"cached_tokens"`
+	// CacheWriteTokens is how much of the prompt was written to the cache, for providers that report it
+	CacheWriteTokens int `json:"cache_write_tokens"`
+}
+
+// CompletionTokensDetails breaks down the completion tokens of a response
+type CompletionTokensDetails struct {
+	ReasoningTokens int `json:"reasoning_tokens"`
 }
 
 // Usage represents token usage information in the chat API response
@@ -144,6 +151,8 @@ type Usage struct {
 	CompletionTokens    int                  `json:"completion_tokens"`
 	TotalTokens         int                  `json:"total_tokens"`
 	PromptTokensDetails *PromptTokensDetails `json:"prompt_tokens_details,omitempty"`
+	// CompletionTokensDetails is nil from a provider that doesn't break them down
+	CompletionTokensDetails *CompletionTokensDetails `json:"completion_tokens_details,omitempty"`
 
 	// Cost is what the call cost, in OpenRouter's shape, which aigw reports too. CostCurrency is the
 	// ISO 4217 code aigw adds beside it. Read them through CallCost.
@@ -173,6 +182,22 @@ func (u *Usage) CachedPromptTokens() int {
 		return 0
 	}
 	return u.PromptTokensDetails.CachedTokens
+}
+
+// CacheWriteTokens returns how many prompt tokens were written to the provider's cache
+func (u *Usage) CacheWriteTokens() int {
+	if u == nil || u.PromptTokensDetails == nil {
+		return 0
+	}
+	return u.PromptTokensDetails.CacheWriteTokens
+}
+
+// ReasoningTokens returns how many of the completion tokens were the model's reasoning
+func (u *Usage) ReasoningTokens() int {
+	if u == nil || u.CompletionTokensDetails == nil {
+		return 0
+	}
+	return u.CompletionTokensDetails.ReasoningTokens
 }
 
 // ChatResponse represents a response from the chat API

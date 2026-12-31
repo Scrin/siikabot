@@ -339,6 +339,7 @@ func HandleMention(ctx context.Context, trigger Trigger) {
 
 	// What is posted, and stored, is the answer without a header the model may have copied
 	assistantResponse = stripImitatedHeader(assistantResponse)
+	stats.answerCharacters = utf8.RuneCountInString(assistantResponse)
 
 	// The turn's own work ends here. Waiting for the answer to be delivered is not part of it, so
 	// the duration is taken now, although the turn is only recorded once the delivery is known.
@@ -941,7 +942,7 @@ func processToolCalls(
 		toolStart := time.Now()
 		toolResponses, err := toolRegistry.HandleToolCallsIndividually(withFetchProvenance(toolCtx, messages, tools),
 			currentResp.Choices[0].Message.ToolCalls)
-		stats.recordToolExecution(currentResp.Choices[0].Message.ToolCalls, time.Since(toolStart))
+		stats.recordToolExecution(currentResp.Choices[0].Message.ToolCalls, toolResponses, time.Since(toolStart))
 		if err != nil {
 			log.Error().Ctx(ctx).Err(err).
 				Str("room_id", roomID).
@@ -1037,7 +1038,7 @@ func processToolCalls(
 		toolStart := time.Now()
 		toolResponses, err := toolRegistry.HandleToolCallsIndividually(withFetchProvenance(toolCtx, messages, tools),
 			currentResp.Choices[0].Message.ToolCalls)
-		stats.recordToolExecution(currentResp.Choices[0].Message.ToolCalls, time.Since(toolStart))
+		stats.recordToolExecution(currentResp.Choices[0].Message.ToolCalls, toolResponses, time.Since(toolStart))
 		if err != nil {
 			// The calls are already in the messages, and a request with calls nobody answered
 			// would only be rejected

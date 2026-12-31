@@ -114,6 +114,13 @@ func (l *lastMessages) startsConversation(ctx context.Context, roomID string, ar
 	return known && arrived.Sub(last) >= conversationGap
 }
 
+// countCommand counts a message that was a command, besides what countDetails counts of it
+func countCommand(ctx context.Context, evt *event.Event, attrs []attribute.KeyValue, arrived time.Time) {
+	traced(ctx, "stats.command", attrs, func(ctx context.Context) {
+		_ = db.AddPersonStats(ctx, evt.RoomID.String(), evt.Sender.String(), arrived, db.StatCounts{Commands: 1})
+	})
+}
+
 // countToBot counts a message that the chat took as addressed to the bot, besides what countDetails
 // counts of it
 func countToBot(ctx context.Context, evt *event.Event, attrs []attribute.KeyValue, arrived time.Time) {
