@@ -12,10 +12,7 @@ import (
 	"github.com/Scrin/siikabot/db"
 	"github.com/Scrin/siikabot/matrix"
 	"github.com/Scrin/siikabot/metrics"
-	"github.com/Scrin/siikabot/tracing"
 	"github.com/rs/zerolog/log"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 )
 
 var dateTimeFormats = []string{
@@ -95,7 +92,7 @@ func Create(ctx context.Context, rem db.Reminder) (int64, error) {
 }
 
 // StartReminder starts a timer for the reminder. A reminder that is already due, such as one
-// restored at startup after its time, goes off at once.
+// restored at startup after its time, goes off at once. It's deleted once it has been sent (see delivery).
 func StartReminder(ctx context.Context, rem db.Reminder) {
 	log.Debug().
 		Ctx(ctx).
@@ -106,41 +103,15 @@ func StartReminder(ctx context.Context, rem db.Reminder) {
 		Msg("Starting reminder")
 
 	deliverCtx, scheduledBy := deliveryContext(ctx)
-
-	f := func() {
-		// Deleted in the meantime
-		if !scheduled.claim(rem.ID) {
-			return
-		}
-
-		opts := []trace.SpanStartOption{
-			trace.WithSpanKind(trace.SpanKindInternal),
-			trace.WithAttributes(
-				attribute.String("matrix.room_id", rem.RoomID),
-				attribute.String("matrix.user_id", rem.UserID),
-				attribute.Int64("siikabot.remind.id", rem.ID),
-			),
-		}
-		if scheduledBy.SpanContext.IsValid() {
-			opts = append(opts, trace.WithLinks(scheduledBy))
-		}
-
-		tracing.Run(deliverCtx, tracer, "remind.deliver", func(ctx context.Context) {
-			// The display name is the person's to choose, so it's escaped. The message is HTML already.
-			matrix.SendFormattedMessage(ctx, rem.RoomID, "<a href=\"https://matrix.to/#/"+html.EscapeString(rem.UserID)+"\">"+
-				html.EscapeString(matrix.GetDisplayName(ctx, rem.UserID))+"</a> "+rem.Message)
-			if err := db.RemoveReminder(ctx, rem.ID); err != nil {
-				log.Error().Ctx(ctx).Err(err).Int64("id", rem.ID).Msg("Failed to remove triggered reminder")
-			}
-			metrics.RecordReminderTriggered()
-			log.Debug().
-				Ctx(ctx).
-				Str("user_id", rem.UserID).
-				Str("room_id", rem.RoomID).
-				Msg("Reminder triggered")
-		}, opts...)
+	d := &delivery{
+		rem:      rem,
+		schedule: scheduled,
+		ctx:      deliverCtx,
+		link:     scheduledBy,
+		send:     sendReminder,
+		remove:   db.RemoveReminder,
 	}
-	scheduled.add(rem.ID, time.Until(rem.RemindTime), f)
+	scheduled.add(rem.ID, time.Until(rem.RemindTime), d.run)
 }
 
 // Delete deletes a reminder within scope and stops its timer, and returns the deleted reminder.
@@ -204,10 +175,9 @@ func UndoCommand(rem db.Reminder) string {
 	return "!remind " + rem.RemindTime.In(Location()).Truncate(time.Second).Format(time.RFC3339) + " " + rem.Message
 }
 
-// DeletionNotice is the notice posted when the chat deletes a reminder: what was deleted, and the
-// command that sets it again
+// DeletionNotice says what the chat deleted, and gives the command that sets it again
 func DeletionNotice(rem db.Reminder, now time.Time) string {
-	return "[AI tool call] Deleted the reminder " + Describe(rem, now) +
+	return "Deleted the reminder " + Describe(rem, now) +
 		"<br>To undo this, send this message: <code>" + html.EscapeString(UndoCommand(rem)) + "</code>"
 }
 

@@ -19,6 +19,11 @@ var remindersTriggered = makeCollector(prometheus.NewCounter(prometheus.CounterO
 	Help: "Total number of reminders triggered and delivered",
 }))
 
+var remindersGivenUp = makeCollector(prometheus.NewCounter(prometheus.CounterOpts{
+	Name: metricPrefix + "reminders_given_up_count",
+	Help: "Total number of reminders deleted because they could not be delivered",
+}))
+
 var remindersDeleted = makeCollector(prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: metricPrefix + "reminders_deleted_count",
 	Help: "Total number of reminders deleted before they went off, by where they were deleted",
@@ -43,6 +48,12 @@ func RecordReminderRefused() {
 // RecordReminderTriggered records a reminder being triggered and delivered
 func RecordReminderTriggered() {
 	remindersTriggered.Inc()
+	remindersActive.Dec()
+}
+
+// RecordReminderGivenUp records a reminder being deleted because it could not be delivered
+func RecordReminderGivenUp() {
+	remindersGivenUp.Inc()
 	remindersActive.Dec()
 }
 

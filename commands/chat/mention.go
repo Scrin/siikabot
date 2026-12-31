@@ -14,6 +14,7 @@ import (
 	"github.com/Scrin/siikabot/config"
 	"github.com/Scrin/siikabot/db"
 	"github.com/Scrin/siikabot/llm"
+	"github.com/Scrin/siikabot/llmtools"
 	"github.com/Scrin/siikabot/matrix"
 	"github.com/Scrin/siikabot/metrics"
 	"github.com/Scrin/siikabot/tracing"
@@ -951,9 +952,13 @@ func processToolCalls(
 			ToolCalls: calls.shown,
 		})
 
-		// Process tool calls, with the fetches they make held to what the turn has seen so far
+		// Process tool calls, with the fetches they make held to what the turn has seen so far, and tell
+		// the room what they did to reminders
 		toolStart := time.Now()
-		toolResponses, err := toolRegistry.HandleToolCallsIndividually(withFetchProvenance(toolCtx, messages, tools), calls.run)
+		notices := &llmtools.ReminderNotices{}
+		toolResponses, err := toolRegistry.HandleToolCallsIndividually(
+			llmtools.WithReminderNotices(withFetchProvenance(toolCtx, messages, tools), notices), calls.run)
+		notices.Post(toolCtx)
 		stats.recordToolExecution(calls.run, toolResponses, time.Since(toolStart))
 		if err != nil {
 			// The calls are already in the messages, and a request with calls nobody answered

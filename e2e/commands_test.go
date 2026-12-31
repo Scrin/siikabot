@@ -3,10 +3,13 @@
 package e2e
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"maunium.net/go/mautrix"
 )
 
 // Commands, as people send them and as the room sees the bot's answers
@@ -26,9 +29,42 @@ func TestRemindDelivers(t *testing.T) {
 		body, _ := content["body"].(string)
 		return strings.Contains(body, text) && !strings.HasPrefix(body, "Reminding")
 	})
-	if left := e.Query(t, "SELECT count(*) FROM reminders WHERE message LIKE '%' || $1 || '%'", text); left[0] != "0" {
-		t.Errorf("%s reminders are left after delivery", left[0])
+	eventually(t, "the reminder to be deleted once it was sent", func() bool {
+		return e.Query(t, "SELECT count(*) FROM reminders WHERE message LIKE '%' || $1 || '%'", text)[0] == "0"
+	})
+}
+
+// A reminder that couldn't be sent, here because the bot was out of the room when it was due, is kept and sent
+// later
+func TestReminderThatCouldNotBeSentIsKept(t *testing.T) {
+	e := setUp(t)
+	t.Parallel()
+	alice := e.User(t, "alice")
+	room := e.Room(t, alice, nil)
+	text := marker(t, "kept")
+
+	room.WaitForBot(t, alice.Say(t, room, "!remind 5s "+text))
+	due := time.Now().Add(5 * time.Second)
+	ctx := context.Background()
+	if _, err := alice.KickUser(ctx, room.ID, &mautrix.ReqKickUser{UserID: e.botID}); err != nil {
+		t.Fatal(err)
 	}
+	time.Sleep(time.Until(due) + 2*time.Second)
+	if left := e.Query(t, "SELECT count(*) FROM reminders WHERE message = $1", text)[0]; left != "1" {
+		t.Fatalf("%s reminders are stored after the send failed, want the one", left)
+	}
+
+	if _, err := alice.InviteUser(ctx, room.ID, &mautrix.ReqInviteUser{UserID: e.botID}); err != nil {
+		t.Fatal(err)
+	}
+	room.waitForMember(t, e.botID)
+	room.WaitForBotMessage(t, "", func(content map[string]any) bool {
+		body, _ := content["body"].(string)
+		return strings.Contains(body, text) && !strings.HasPrefix(body, "Reminding")
+	})
+	eventually(t, "the reminder to be deleted once it was sent", func() bool {
+		return e.Query(t, "SELECT count(*) FROM reminders WHERE message = $1", text)[0] == "0"
+	})
 }
 
 // Deleting a reminder on the dashboard stops it going off

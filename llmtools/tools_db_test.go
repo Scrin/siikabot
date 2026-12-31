@@ -2,6 +2,7 @@ package llmtools
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,7 +27,8 @@ const (
 func turn(sender, roomID string, isDM bool) context.Context {
 	ctx := context.WithValue(context.Background(), "sender", sender)
 	ctx = context.WithValue(ctx, "room_id", roomID)
-	return context.WithValue(ctx, "room_is_dm", isDM)
+	ctx = context.WithValue(ctx, "room_is_dm", isDM)
+	return WithReminderNotices(ctx, &ReminderNotices{})
 }
 
 func callIn(t *testing.T, ctx context.Context, handler func(context.Context, string) (string, error), arguments string) string {
@@ -139,8 +141,32 @@ func TestManageRemindersToolLists(t *testing.T) {
 	}
 }
 
-// Someone with as many reminders as they can have is told so, in a result that explains it rather than an error.
-// Nothing is posted, so this needs no homeserver.
+// What a round's calls did to reminders is told in one notice, with the command that undoes each deletion
+func TestManageRemindersToolGathersItsNotices(t *testing.T) {
+	dbtest.Use(t)
+	helsinkiTime(t)
+	inRoom := turn(toolAlice, toolRoom, false)
+	callIn(t, inRoom, handleManageRemindersToolCall, `{"action":"create","time":"72h","message":"sauna"}`)
+	callIn(t, inRoom, handleManageRemindersToolCall, `{"action":"create","time":"48h","message":"dentist"}`)
+	set, err := db.GetUpcomingRemindersIn(context.Background(), toolAlice, toolRoom)
+	if err != nil || len(set) != 2 {
+		t.Fatalf("%d reminders are set, %v, want 2", len(set), err)
+	}
+	callIn(t, inRoom, handleManageRemindersToolCall, fmt.Sprintf(`{"action":"delete","reminder_id":%d}`, set[1].ID))
+	callIn(t, inRoom, handleManageRemindersToolCall, fmt.Sprintf(`{"action":"delete","reminder_id":%d}`, set[0].ID))
+
+	notices, _ := reminderNoticesFrom(inRoom)
+	messages := notices.messages()
+	if len(messages) != 1 {
+		t.Fatalf("the room gets %d notices, want one: %q", len(messages), messages)
+	}
+	if got := strings.Count(messages[0], "<li>"); got != 4 {
+		t.Errorf("the notice lists %d things, want the two set and the two deleted: %s", got, messages[0])
+	}
+	assertContains(t, messages[0], "[AI tool call]<ul><li>", "<li>Reminding at ", "<li>Deleted the reminder at ", "<code>!remind ")
+}
+
+// Someone with as many reminders as they can have is told so, in a result that explains it rather than an error
 func TestManageRemindersToolAtTheLimit(t *testing.T) {
 	dbtest.Use(t)
 	for range db.MaxPendingReminders {
@@ -149,8 +175,12 @@ func TestManageRemindersToolAtTheLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	result := callIn(t, turn(toolAlice, toolRoom, false), handleManageRemindersToolCall, `{"action":"create","time":"1h","message":"dentist"}`)
+	inRoom := turn(toolAlice, toolRoom, false)
+	result := callIn(t, inRoom, handleManageRemindersToolCall, `{"action":"create","time":"1h","message":"dentist"}`)
 	assertContains(t, result, "The reminder wasn't set", toolAlice+" already has 50 reminders")
+	if notices, _ := reminderNoticesFrom(inRoom); len(notices.messages()) != 0 {
+		t.Errorf("the room is told of a reminder that wasn't set: %q", notices.messages())
+	}
 	if strings.Contains(result, "sauna") {
 		t.Errorf("the refusal says what the reminders of another room are:\n%s", result)
 	}

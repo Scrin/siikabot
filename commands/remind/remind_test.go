@@ -414,7 +414,7 @@ func TestDeletionNoticeShowsTheUndoCommandAsWritten(t *testing.T) {
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, loc)
 	rem := db.Reminder{RemindTime: time.Date(2026, 11, 20, 9, 0, 0, 0, loc), Message: "Dentist<br>bring the <em>card</em> & pen"}
 
-	want := "[AI tool call] Deleted the reminder at 09:00:00 on 20.11.2026 (in 165h0m0s): Dentist<br>bring the <em>card</em> & pen" +
+	want := "Deleted the reminder at 09:00:00 on 20.11.2026 (in 165h0m0s): Dentist<br>bring the <em>card</em> & pen" +
 		"<br>To undo this, send this message: <code>!remind 2026-11-20T09:00:00+02:00 Dentist&lt;br&gt;bring the &lt;em&gt;card&lt;/em&gt; &amp; pen</code>"
 	if got := DeletionNotice(rem, now); got != want {
 		t.Errorf("DeletionNotice() =\n%s\nwant\n%s", got, want)

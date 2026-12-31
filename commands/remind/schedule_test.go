@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// delivery is what a reminder's timer does: claim it, and send it only if the claim succeeds
-func delivery(s *schedule, id int64, sent *atomic.Bool) func() {
+// claimAndSend is what a reminder's timer does: claim it, and send it only if the claim succeeds
+func claimAndSend(s *schedule, id int64, sent *atomic.Bool) func() {
 	return func() {
 		if s.claim(id) {
 			sent.Store(true)
@@ -20,7 +20,7 @@ func TestACancelledReminderIsNeverSent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSchedule()
 		var sent atomic.Bool
-		s.add(1, time.Hour, delivery(s, 1, &sent))
+		s.add(1, time.Hour, claimAndSend(s, 1, &sent))
 
 		if !s.cancel(1) {
 			t.Fatal("cancelling a waiting reminder failed")
@@ -38,7 +38,7 @@ func TestAReminderSentFirstCantBeCancelled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSchedule()
 		var sent atomic.Bool
-		s.add(1, time.Hour, delivery(s, 1, &sent))
+		s.add(1, time.Hour, claimAndSend(s, 1, &sent))
 
 		time.Sleep(2 * time.Hour)
 		synctest.Wait()
@@ -57,7 +57,7 @@ func TestAnOverdueReminderIsSentAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSchedule()
 		var sent atomic.Bool
-		s.add(1, -time.Minute, delivery(s, 1, &sent))
+		s.add(1, -time.Minute, claimAndSend(s, 1, &sent))
 		synctest.Wait()
 
 		if !sent.Load() {

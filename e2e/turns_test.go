@@ -223,7 +223,8 @@ func TestToolCallLimit(t *testing.T) {
 }
 
 // Asked for a reminder on every day of the year, the bot sets as many as one person can have and no more, and
-// says so to !remind too. Other people can still set theirs.
+// says so to !remind too. The room gets one notice for each round of calls that set some, not one for each
+// reminder. Other people can still set theirs.
 func TestReminderLimit(t *testing.T) {
 	e := setUp(t)
 	t.Parallel()
@@ -236,6 +237,15 @@ func TestReminderLimit(t *testing.T) {
 	room.WaitForBotMessage(t, alice.Ask(t, room, "remind me about this on every day this year"), bodyContains("set some of them"))
 	if set := e.Query(t, "SELECT count(*) FROM reminders WHERE message = $1", text)[0]; set != "50" {
 		t.Errorf("%s reminders were set, want the 50 one person can have", set)
+	}
+	var notices []int
+	for _, evt := range room.botMessagesAfter(t, "") {
+		if body, _ := evt.Content.Raw["body"].(string); strings.Contains(body, "[AI tool call]") {
+			notices = append(notices, strings.Count(body, "Reminding at "))
+		}
+	}
+	if !slices.Equal(notices, []int{16, 16, 16, 2}) {
+		t.Errorf("the room got notices of %v reminders, want one for each round, of 16, 16, 16 and 2", notices)
 	}
 	if !e.Model.Saw(room.ID.String(), alice.ID.String()+" already has 50 reminders waiting") {
 		t.Error("the model wasn't told that Alice has as many reminders as one person can")

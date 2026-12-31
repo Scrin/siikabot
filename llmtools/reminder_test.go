@@ -86,7 +86,7 @@ func TestDeletionResult(t *testing.T) {
 
 // These fail before the tool touches the database
 func TestManageRemindersRejectsIncompleteCalls(t *testing.T) {
-	ctx := context.WithValue(context.WithValue(context.Background(), "room_id", "!room:example.com"), "sender", "@alice:example.com")
+	ctx := turn("@alice:example.com", "!room:example.com", false)
 
 	tests := []struct {
 		arguments string
@@ -113,6 +113,44 @@ func TestManageRemindersRejectsIncompleteCalls(t *testing.T) {
 func TestManageRemindersNeedsTheTurnsRoomAndAuthor(t *testing.T) {
 	if _, err := handleManageRemindersToolCall(context.Background(), `{"action": "list"}`); err == nil {
 		t.Error("listing without the turn's room and author didn't fail")
+	}
+}
+
+// One reminder is told of in a sentence and several in a list, in the order they go off. A list too long for one
+// message goes on in the next, and nothing is left out.
+func TestReminderNotices(t *testing.T) {
+	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	in := func(hours int) db.Reminder {
+		return db.Reminder{ID: int64(hours), RemindTime: now.Add(time.Duration(hours) * time.Hour)}
+	}
+
+	var none, one, several, long ReminderNotices
+	if got := none.messages(); len(got) != 0 {
+		t.Errorf("a round without reminders gives the notices %q", got)
+	}
+	one.add(in(1), "Reminding at 13")
+	if got := one.messages(); len(got) != 1 || got[0] != "[AI tool call] Reminding at 13" {
+		t.Errorf("one reminder gives the notices %q", got)
+	}
+	several.add(in(3), "Reminding at 15")
+	several.add(in(1), "Reminding at 13")
+	several.add(in(2), "Deleted the reminder at 14")
+	if got, want := several.messages(), "[AI tool call]<ul><li>Reminding at 13</li><li>Deleted the reminder at 14</li><li>Reminding at 15</li></ul>"; len(got) != 1 || got[0] != want {
+		t.Errorf("several reminders give the notices %q, want %q", got, want)
+	}
+
+	for i := range 5 {
+		long.add(in(i), fmt.Sprintf("<%d>", i)+strings.Repeat("x", maxNoticeBytes/2-10))
+	}
+	messages := long.messages()
+	if len(messages) != 3 {
+		t.Fatalf("five notices of half a message each give %d messages, want 3", len(messages))
+	}
+	all := strings.Join(messages, "")
+	for i := range 5 {
+		if strings.Count(all, fmt.Sprintf("<%d>", i)) != 1 {
+			t.Errorf("notice %d isn't in the messages exactly once", i)
+		}
 	}
 }
 

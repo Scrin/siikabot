@@ -11,7 +11,6 @@ import (
 	"github.com/Scrin/siikabot/commands/remind"
 	"github.com/Scrin/siikabot/db"
 	"github.com/Scrin/siikabot/llm"
-	"github.com/Scrin/siikabot/matrix"
 	"github.com/rs/zerolog/log"
 )
 
@@ -19,9 +18,9 @@ import (
 //
 // It sees only the reminders they set in the room the chat turn happens in, which it takes from the
 // turn, never from its arguments: a reminder set in one room can't be listed or deleted from a
-// conversation in another. When it deletes one, the bot posts a notice in the room with the command
-// that sets it again, since a reminder may matter and the model may have been misled into deleting
-// it.
+// conversation in another. The room gets a notice of every reminder it sets or deletes (ReminderNotices).
+// The notice of one that's deleted has the command that sets it again, since a reminder may matter and the
+// model may have been misled into deleting it.
 var ManageRemindersToolDefinition = llm.ToolDefinition{
 	Type: "function",
 	Function: llm.FunctionSchema{
@@ -85,19 +84,25 @@ func handleManageRemindersToolCall(ctx context.Context, arguments string) (strin
 		return "", errors.New("sender not found in context")
 	}
 
+	// Checked before anything is done, so that nothing is set or deleted without the room being told
+	notices, ok := reminderNoticesFrom(ctx)
+	if !ok {
+		return "", errors.New("reminder notices not found in context")
+	}
+
 	switch args.Action {
 	case "create":
-		return createReminder(ctx, roomID, sender, args.Time, args.Message)
+		return createReminder(ctx, notices, roomID, sender, args.Time, args.Message)
 	case "list":
 		return listReminders(ctx, roomID, sender)
 	case "delete":
-		return deleteReminder(ctx, roomID, sender, args.ReminderID)
+		return deleteReminder(ctx, notices, roomID, sender, args.ReminderID)
 	default:
 		return "", fmt.Errorf("unknown action: %s", args.Action)
 	}
 }
 
-func createReminder(ctx context.Context, roomID, sender, timeParam, message string) (string, error) {
+func createReminder(ctx context.Context, notices *ReminderNotices, roomID, sender, timeParam, message string) (string, error) {
 	if timeParam == "" {
 		return "", errors.New("time is required for the create action")
 	}
@@ -137,9 +142,7 @@ func createReminder(ctx context.Context, roomID, sender, timeParam, message stri
 
 	duration := reminderTime.Sub(now).Truncate(time.Second)
 
-	// Posted where the conversation is, in the thread if the turn is in one
-	target, _ := ctx.Value("reply_target").(matrix.Target)
-	matrix.SendFormattedNoticeTo(ctx, roomID, target, "[AI tool call] Reminding "+remind.Describe(rem, now))
+	notices.add(rem, "Reminding "+remind.Describe(rem, now))
 
 	log.Info().
 		Ctx(ctx).
@@ -189,7 +192,7 @@ func formatReminderList(author string, reminders []db.Reminder, now time.Time) s
 	return b.String()
 }
 
-func deleteReminder(ctx context.Context, roomID, sender string, reminderID *int64) (string, error) {
+func deleteReminder(ctx context.Context, notices *ReminderNotices, roomID, sender string, reminderID *int64) (string, error) {
 	if reminderID == nil {
 		return "", errors.New("reminder_id is required for the delete action")
 	}
@@ -201,10 +204,8 @@ func deleteReminder(ctx context.Context, roomID, sender string, reminderID *int6
 
 	now := time.Now()
 	if err == nil {
-		// Posted where the conversation is, in the thread if the turn is in one. The reminder is
-		// in this room, so the command it gives sets it again here.
-		target, _ := ctx.Value("reply_target").(matrix.Target)
-		matrix.SendFormattedNoticeTo(ctx, roomID, target, remind.DeletionNotice(rem, now))
+		// The reminder is in this room, so the command the notice gives sets it again here
+		notices.add(rem, remind.DeletionNotice(rem, now))
 	}
 	return deletionResult(sender, *reminderID, rem, err, now), nil
 }
