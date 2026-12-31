@@ -1,0 +1,26 @@
+name: Install the dashboard's packages
+description: Sets up Node.js, and web_frontend's node_modules from a cache, or with npm ci when the lockfile has changed
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      id: node
+      with:
+        node-version: '26'
+    # node_modules itself rather than npm's cache, with which npm ci still takes most of a minute here. It's saved
+    # right after npm ci, before tsc and Vite write their own caches into it.
+    - uses: actions/cache/restore@v6
+      id: cache
+      with:
+        path: web_frontend/node_modules
+        key: node-modules-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('web_frontend/package-lock.json') }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: web_frontend
+      run: npm ci
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: web_frontend/node_modules
+        key: ${{ steps.cache.outputs.cache-primary-key }}
